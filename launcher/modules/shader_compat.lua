@@ -104,8 +104,20 @@ local function patch_glsl_for_es3(code, defaults, force_glsl3)
     patched = patched:gsub("(%w+)%s*<%s*halfBufDiv", "float(%1) < halfBufDiv")
     patched = patched:gsub("([%w_]+)%s*<%s*bufDiv", "float(%1) < bufDiv")
 
-    if force_glsl3 and not patched:find("#pragma%s+language%s+glsl3") then
-        patched = "#pragma language glsl3\n" .. patched
+    -- In GLSL 3 (GLES 3.00), `texture(...)` is a builtin function, so a parameter named
+    -- `Image texture` shadows it and breaks Texel(texture, ...). Rename it safely.
+    if force_glsl3 and patched:find("Image%s+texture[^%w_]") then
+        patched = patched:gsub("([^%w_])texture([^%w_(])", "%1_love_tex%2")
+    end
+
+    -- Avoid vertex (highp) vs pixel (mediump) uniform precision mismatch on OpenGL ES
+    local has_glsl3 = patched:find("#pragma%s+language%s+glsl3") ~= nil
+    if force_glsl3 and not has_glsl3 then
+        patched = "#pragma language glsl3\nprecision highp float;\n" .. patched
+    elseif has_glsl3 then
+        patched = patched:gsub("(#pragma%s+language%s+glsl3%s*\n)", "%1precision highp float;\n", 1)
+    else
+        patched = "precision highp float;\n" .. patched
     end
 
     return patched
