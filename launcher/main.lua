@@ -58,13 +58,21 @@ local function do_diag()
     state.status = "Diagnostics complete (saved to diag_log.txt)."
 end
 
-local function save_and_copy_error(tag, tb)
-    local report = "=== " .. tag .. " ===\n" .. tostring(tb) .. "\n"
+local function save_and_copy_error(tag, tb, extra_trace)
+    local parts = { "=== " .. tag .. " ===", tostring(tb) }
+    if extra_trace and #extra_trace > 0 then
+        table.insert(parts, "")
+        table.insert(parts, "=== REQUIRE TRACE (last calls) ===")
+        local start_i = math.max(1, #extra_trace - 29)
+        for i = start_i, #extra_trace do
+            table.insert(parts, extra_trace[i])
+        end
+    end
+    local report = table.concat(parts, "\n") .. "\n"
     love.filesystem.write("launch_error.txt", report)
     pcall(love.system.setClipboardText, report)
     table.insert(state.diag_lines, "")
-    table.insert(state.diag_lines, "=== " .. tag .. " ===")
-    for line in tostring(tb):gmatch("[^\r\n]+") do
+    for line in report:gmatch("[^\r\n]+") do
         table.insert(state.diag_lines, line)
     end
     love.filesystem.write("diag_log.txt", table.concat(state.diag_lines, "\n") .. "\n")
@@ -79,6 +87,12 @@ local function do_experimental_launch()
         steam_stub.install({ preload_modules = true })
     end
 
+    -- Snapshot package.loaded so retries never hit stale "loop or previous error" sentinels
+    local saved_loaded = {}
+    for k, v in pairs(package.loaded) do
+        saved_loaded[k] = v
+    end
+
     -- Remount archive at root ("") with appendToPath=false so all game paths
     -- (require, love.filesystem.read, newImage, newShader, newSource) resolve natively!
     local src = exe_mounter.mounted_source
@@ -90,11 +104,28 @@ local function do_experimental_launch()
         return
     end
 
+    -- Trace require() calls to pinpoint the exact first failing module
+    local req_trace = {}
+    local orig_require = _G.require
+    _G.require = function(modname)
+        table.insert(req_trace, "-> require('" .. tostring(modname) .. "')")
+        local ok_r, res = xpcall(function()
+            return orig_require(modname)
+        end, function(e)
+            return debug.traceback(tostring(e), 2)
+        end)
+        if not ok_r then
+            table.insert(req_trace, "!! FAIL require('" .. tostring(modname) .. "'): " .. tostring(res))
+            error(res, 0)
+        end
+        return res
+    end
+
     -- Install global error handler that copies any runtime traceback to clipboard + launch_error.txt
     local orig_errorhandler = love.errorhandler or love.errhand
     love.errorhandler = function(msg)
         local tb = debug.traceback("Error: " .. tostring(msg), 2)
-        save_and_copy_error("RUNTIME ERROR (copied to clipboard)", tb)
+        save_and_copy_error("RUNTIME ERROR (copied to clipboard)", tb, req_trace)
         if orig_errorhandler then
             return orig_errorhandler(msg .. "\n\n[Traceback copied to clipboard & saved to launch_error.txt]")
         end
@@ -118,11 +149,20 @@ local function do_experimental_launch()
     end)
 
     if not ok then
-        -- Restore launcher mount so user stays in launcher UI with full traceback copied
+        -- Restore require, package.loaded, and launcher mount
+        _G.require = orig_require
+        for k in pairs(package.loaded) do
+            if saved_loaded[k] == nil then
+                package.loaded[k] = nil
+            end
+        end
+        for k, v in pairs(saved_loaded) do
+            package.loaded[k] = v
+        end
         love.filesystem.unmount(src)
         love.filesystem.mount(src, exe_mounter.MOUNT_POINT, true)
-        save_and_copy_error("LAUNCH ERROR (copied to clipboard)", err)
-        state.status = "[LAUNCH ERR] Traceback copied to clipboard! Paste it to debug."
+        save_and_copy_error("LAUNCH ERROR (copied to clipboard)", err, req_trace)
+        state.status = "[LAUNCH ERR] Traceback + require trace copied to clipboard!"
     end
 end
 
