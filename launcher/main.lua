@@ -4,6 +4,7 @@
 local exe_mounter    = require("modules.exe_mounter")
 local bytecode_diag  = require("modules.bytecode_diag")
 local steam_stub     = require("modules.steam_stub")
+local shader_compat  = require("modules.shader_compat")
 local touch_controls = require("modules.touch_controls")
 
 local state = {
@@ -84,8 +85,13 @@ local function do_experimental_launch()
         return
     end
     if state.steam_stub_enabled then
-        steam_stub.install({ preload_modules = true })
+        steam_stub.install({ force_preload = false })
     end
+    shader_compat.install()
+    -- Android uses GLESv2/GLESv3 instead of desktop GL
+    _G.ffi_OpenGL_lib = _G.ffi_OpenGL_lib or "GLESv2"
+    -- Ensure arg table exists (used by Intravenous conf.lua & main.lua)
+    _G.arg = _G.arg or {}
 
     -- Snapshot package.loaded so retries never hit stale "loop or previous error" sentinels
     local saved_loaded = {}
@@ -136,13 +142,22 @@ local function do_experimental_launch()
     package.loaded["conf"] = nil
 
     local ok, err = xpcall(function()
+        -- Intravenous conf.lua initializes GAME_VERSION and engine/resolution_handler
+        if love.filesystem.getInfo("conf.lua") then
+            local conf_chunk, cerr = love.filesystem.load("conf.lua")
+            if not conf_chunk then
+                error("Failed to load conf.lua: " .. tostring(cerr))
+            end
+            conf_chunk()
+        end
+
         local main_chunk, lerr = love.filesystem.load("main.lua")
         if not main_chunk then
             error("Failed to load main.lua: " .. tostring(lerr))
         end
         main_chunk()
         if love.load then
-            love.load({})
+            love.load(_G.arg)
         end
     end, function(e)
         return debug.traceback(tostring(e), 2)

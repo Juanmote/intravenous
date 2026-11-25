@@ -49,8 +49,10 @@ function M.install(opts)
         end
     end
 
-    -- 2. Optional module preload stubs for game/steam.lua & game/steam_envinit.lua
-    if opts.preload_modules then
+    -- 2. Note: Intravenous's own game/steam_envinit.lua sets up MODENV and
+    -- game/steam.lua checks `if not steam then return end` gracefully.
+    -- Only override module preloads if explicitly forced.
+    if opts.force_preload then
         local steam_module = {
             initialized = false,
             available = false,
