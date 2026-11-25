@@ -5,6 +5,7 @@ local exe_mounter    = require("modules.exe_mounter")
 local bytecode_diag  = require("modules.bytecode_diag")
 local steam_stub     = require("modules.steam_stub")
 local shader_compat  = require("modules.shader_compat")
+local android_compat = require("modules.android_compat")
 local touch_controls = require("modules.touch_controls")
 
 local state = {
@@ -88,6 +89,7 @@ local function do_experimental_launch()
         steam_stub.install({ force_preload = false })
     end
     shader_compat.install()
+    android_compat.install()
     -- Android uses GLESv2/GLESv3 instead of desktop GL
     _G.ffi_OpenGL_lib = _G.ffi_OpenGL_lib or "GLESv2"
     -- Ensure arg table exists (used by Intravenous conf.lua & main.lua)
@@ -209,7 +211,13 @@ function love.load()
     touch_controls.refresh_gamepad_state()
     touch_controls.layout(love.graphics.getWidth(), love.graphics.getHeight())
     refresh_scan()
-    state.diag_lines = bytecode_diag.run_mounted_diagnostics(nil)
+    if #state.candidates > 0 and state.candidates[1].in_save_dir and state.candidates[1].save_name == exe_mounter.CACHE_ZIP_NAME then
+        local ok, msg = exe_mounter.mount_candidate(state.candidates[1])
+        if ok then
+            state.status = "[AUTO-MOUNTED] Ready! Press 7 to Launch. (" .. tostring(msg) .. ")"
+        end
+    end
+    state.diag_lines = bytecode_diag.run_mounted_diagnostics(exe_mounter.mounted and exe_mounter.MOUNT_POINT or nil)
 end
 
 function love.resize(w, h)

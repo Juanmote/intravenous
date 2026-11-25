@@ -126,8 +126,15 @@ local function patch_glsl_for_es3(code, defaults, force_glsl3)
 
     -- Fix common int/float literal mismatches in strict GLSL ES
     patched = patched:gsub("PI%s*%*%s*2%s*;", "PI * 2.0;")
+    patched = patched:gsub("magnitude%s*%*%s*2%s*;", "magnitude * 2.0;")
+    patched = patched:gsub("scaleDiv%s*%-%s*1%s*;", "scaleDiv - 1.0;")
+    patched = patched:gsub("pow%((.-),%s*(%d+)%s*%)", "pow(%1, %2.0)")
     patched = patched:gsub("(%w+)%s*<%s*halfBufDiv", "float(%1) < halfBufDiv")
     patched = patched:gsub("([%w_]+)%s*<%s*bufDiv", "float(%1) < bufDiv")
+    patched = patched:gsub("if%s*%(%s*center%.r%s*==", "if (center ==")
+
+    -- `sample` is a reserved keyword in GLSL ES 3.00+
+    patched = patched:gsub("([^%w_])sample([^%w_])", "%1_iv_sample%2")
 
     -- In GLSL 3 (GLES 3.00), `texture(...)` is a builtin function, so a parameter named
     -- `Image texture` shadows it and breaks Texel(texture, ...). Rename it safely.
