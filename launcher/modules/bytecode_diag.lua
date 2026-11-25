@@ -27,7 +27,9 @@ function M.get_runtime_info()
     local ok_dump, dumped = pcall(string.dump, function() return 42 end, false)
     local local_hdr = ok_dump and bytes_to_hex(dumped, 5) or ("dump error: " .. tostring(dumped))
     local expected_hdr = "1B 4C 4A 02 08"
-    local hdr_match = (local_hdr == expected_hdr)
+    -- Byte 5 flags: bit 0 = BE (0=LE), bit 3 = FR2 (0x08). Bit 4 (0x10 = DETERMINISTIC) is compatible.
+    local flags = ok_dump and dumped:byte(5) or 0
+    local hdr_match = ok_dump and dumped:sub(1, 4) == "\27LJ\2" and (flags % 2 == 0) and (math.floor(flags / 8) % 2 == 1)
 
     return {
         love_version = string.format("%d.%d.%d (%s)", major, minor, rev, codename),

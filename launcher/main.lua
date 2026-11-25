@@ -58,31 +58,54 @@ local function do_diag()
     state.status = "Diagnostics complete (saved to diag_log.txt)."
 end
 
+local function save_and_copy_error(tag, tb)
+    local report = "=== " .. tag .. " ===\n" .. tostring(tb) .. "\n"
+    love.filesystem.write("launch_error.txt", report)
+    pcall(love.system.setClipboardText, report)
+    table.insert(state.diag_lines, "")
+    table.insert(state.diag_lines, "=== " .. tag .. " ===")
+    for line in tostring(tb):gmatch("[^\r\n]+") do
+        table.insert(state.diag_lines, line)
+    end
+    love.filesystem.write("diag_log.txt", table.concat(state.diag_lines, "\n") .. "\n")
+end
+
 local function do_experimental_launch()
-    if not exe_mounter.mounted then
+    if not exe_mounter.mounted or not exe_mounter.mounted_source then
         state.status = "Mount intravenous.exe first!"
         return
     end
     if state.steam_stub_enabled then
         steam_stub.install({ preload_modules = true })
     end
-    -- Prepend mounted archive to package.path so require() finds Intravenous modules
-    local mp = exe_mounter.MOUNT_POINT
-    local loader = function(modname)
-        local rel = modname:gsub("%.", "/")
-        for _, p in ipairs({ mp .. "/" .. rel .. ".lua", mp .. "/" .. rel .. "/init.lua" }) do
-            if love.filesystem.getInfo(p) then
-                local chunk, err = love.filesystem.load(p)
-                if chunk then return chunk end
-                return "\n\tfailed loading " .. p .. ": " .. tostring(err)
-            end
-        end
-        return "\n\tno file in " .. mp .. " for " .. modname
-    end
-    table.insert(package.loaders or package.searchers, 2, loader)
 
-    local ok, err = pcall(function()
-        local main_chunk, lerr = love.filesystem.load(mp .. "/main.lua")
+    -- Remount archive at root ("") with appendToPath=false so all game paths
+    -- (require, love.filesystem.read, newImage, newShader, newSource) resolve natively!
+    local src = exe_mounter.mounted_source
+    love.filesystem.unmount(src)
+    local ok_root = love.filesystem.mount(src, "", false)
+    if not ok_root then
+        love.filesystem.mount(src, exe_mounter.MOUNT_POINT, true)
+        state.status = "[ERR] Failed to remount archive at root"
+        return
+    end
+
+    -- Install global error handler that copies any runtime traceback to clipboard + launch_error.txt
+    local orig_errorhandler = love.errorhandler or love.errhand
+    love.errorhandler = function(msg)
+        local tb = debug.traceback("Error: " .. tostring(msg), 2)
+        save_and_copy_error("RUNTIME ERROR (copied to clipboard)", tb)
+        if orig_errorhandler then
+            return orig_errorhandler(msg .. "\n\n[Traceback copied to clipboard & saved to launch_error.txt]")
+        end
+    end
+
+    -- Clear launcher's own main/conf from package.loaded
+    package.loaded["main"] = nil
+    package.loaded["conf"] = nil
+
+    local ok, err = xpcall(function()
+        local main_chunk, lerr = love.filesystem.load("main.lua")
         if not main_chunk then
             error("Failed to load main.lua: " .. tostring(lerr))
         end
@@ -90,13 +113,16 @@ local function do_experimental_launch()
         if love.load then
             love.load({})
         end
+    end, function(e)
+        return debug.traceback(tostring(e), 2)
     end)
+
     if not ok then
-        state.status = "[LAUNCH ERR] " .. tostring(err)
-        table.insert(state.diag_lines, "")
-        table.insert(state.diag_lines, "=== LAUNCH ERROR ===")
-        table.insert(state.diag_lines, tostring(err))
-        love.filesystem.write("diag_log.txt", table.concat(state.diag_lines, "\n") .. "\n")
+        -- Restore launcher mount so user stays in launcher UI with full traceback copied
+        love.filesystem.unmount(src)
+        love.filesystem.mount(src, exe_mounter.MOUNT_POINT, true)
+        save_and_copy_error("LAUNCH ERROR (copied to clipboard)", err)
+        state.status = "[LAUNCH ERR] Traceback copied to clipboard! Paste it to debug."
     end
 end
 
