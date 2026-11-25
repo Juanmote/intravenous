@@ -93,11 +93,36 @@ local function strip_uniform_initializers(code, defaults)
     return table.concat(lines, "\n")
 end
 
+local FLOAT_TYPES = {
+    float = true, number = true,
+    vec2 = true, vec3 = true, vec4 = true,
+    mat2 = true, mat3 = true, mat4 = true,
+}
+
+local function qualify_uniforms_highp(code)
+    local lines = {}
+    for line in (code .. "\n"):gmatch("(.-)\n") do
+        if line:match("^%s*//") then
+            table.insert(lines, line)
+        else
+            local prefix, qual, utype, rest =
+                line:match("^(%s*)(%a+)%s+([%w_]+)(%s+.+)$")
+            if (qual == "uniform" or qual == "extern") and FLOAT_TYPES[utype] then
+                table.insert(lines, string.format("%s%s highp %s%s", prefix, qual, utype, rest))
+            else
+                table.insert(lines, line)
+            end
+        end
+    end
+    return table.concat(lines, "\n")
+end
+
 local function patch_glsl_for_es3(code, defaults, force_glsl3)
     if type(code) ~= "string" then
         return code
     end
     local patched = strip_uniform_initializers(code, defaults)
+    patched = qualify_uniforms_highp(patched)
 
     -- Fix common int/float literal mismatches in strict GLSL ES
     patched = patched:gsub("PI%s*%*%s*2%s*;", "PI * 2.0;")
@@ -110,14 +135,8 @@ local function patch_glsl_for_es3(code, defaults, force_glsl3)
         patched = patched:gsub("([^%w_])texture([^%w_(])", "%1_love_tex%2")
     end
 
-    -- Avoid vertex (highp) vs pixel (mediump) uniform precision mismatch on OpenGL ES
-    local has_glsl3 = patched:find("#pragma%s+language%s+glsl3") ~= nil
-    if force_glsl3 and not has_glsl3 then
-        patched = "#pragma language glsl3\nprecision highp float;\n" .. patched
-    elseif has_glsl3 then
-        patched = patched:gsub("(#pragma%s+language%s+glsl3%s*\n)", "%1precision highp float;\n", 1)
-    else
-        patched = "precision highp float;\n" .. patched
+    if force_glsl3 and not patched:find("#pragma%s+language%s+glsl3") then
+        patched = "#pragma language glsl3\n" .. patched
     end
 
     return patched
