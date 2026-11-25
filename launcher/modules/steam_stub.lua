@@ -35,17 +35,34 @@ function M.install(opts)
         return true
     end
 
-    -- 1. Hook ffi.load so steam_api64 / steam_api never crashes on Android
+    -- 1. Hook ffi.load & ffi.C so Windows/Steam symbols never crash on Android
     local ok, ffi = pcall(require, "ffi")
-    if ok and ffi and ffi.load then
-        local orig_load = ffi.load
-        ffi.load = function(name, global)
-            local lname = tostring(name):lower()
-            if lname:find("steam_api") or lname:find("sdkencryptedappticket") then
-                table.insert(M.intercepted_libs, tostring(name))
-                return make_dummy_proxy(tostring(name))
+    if ok and ffi then
+        if ffi.load then
+            local orig_load = ffi.load
+            ffi.load = function(name, global)
+                local lname = tostring(name):lower()
+                if lname:find("steam_api") or lname:find("sdkencryptedappticket") then
+                    table.insert(M.intercepted_libs, tostring(name))
+                    return make_dummy_proxy(tostring(name))
+                end
+                return orig_load(name, global)
             end
-            return orig_load(name, global)
+        end
+
+        if ffi.C then
+            local orig_C = ffi.C
+            local win32_shims = {
+                -- Called by engine/translation.lua (0x040A = es-ES; falls back to "en" if unmapped)
+                GetUserDefaultUILanguage = function()
+                    return 0x040A
+                end,
+            }
+            ffi.C = setmetatable(win32_shims, {
+                __index = function(_, key)
+                    return orig_C[key]
+                end,
+            })
         end
     end
 
