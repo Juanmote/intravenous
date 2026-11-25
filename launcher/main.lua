@@ -19,12 +19,13 @@ local state = {
 }
 
 local menu_actions = {
-    { id = "scan",   label = "1. Scan for intravenous.exe" },
-    { id = "mount",  label = "2. Mount selected intravenous.exe" },
-    { id = "diag",   label = "3. Run Bytecode Diagnostics" },
-    { id = "steam",  label = "4. Toggle Steam Stub" },
-    { id = "touch",  label = "5. Touch Controls Mode" },
-    { id = "launch", label = "6. Experimental Launch (main.lua)" },
+    { id = "scan",     label = "1. Scan for intravenous.exe" },
+    { id = "mount",    label = "2. Mount selected intravenous.exe" },
+    { id = "diag",     label = "3. Run Bytecode Diagnostics" },
+    { id = "copy_log", label = "4. Copy Log to Clipboard" },
+    { id = "steam",    label = "5. Toggle Steam Stub" },
+    { id = "touch",    label = "6. Touch Controls Mode" },
+    { id = "launch",   label = "7. Experimental Launch (main.lua)" },
 }
 
 local function refresh_scan()
@@ -106,6 +107,10 @@ local function trigger_menu(id)
         do_mount()
     elseif id == "diag" then
         do_diag()
+    elseif id == "copy_log" then
+        local text = table.concat(state.diag_lines, "\n") .. "\nSaveDir: " .. love.filesystem.getSaveDirectory()
+        love.system.setClipboardText(text)
+        state.status = "Log copied to clipboard! (" .. #text .. " bytes)"
     elseif id == "steam" then
         state.steam_stub_enabled = not state.steam_stub_enabled
         state.status = "Steam Stub: " .. (state.steam_stub_enabled and "ON" or "OFF")

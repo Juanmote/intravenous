@@ -1,6 +1,7 @@
 function love.conf(t)
     t.identity = "intravenous_android"
     t.appendidentity = true
+    t.externalstorage = true
     t.version = "11.4"
     t.console = false
 
