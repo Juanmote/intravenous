@@ -1,0 +1,90 @@
+-- Steam API stub for Android (no copyrighted code).
+-- Intercepts FFI loads of steam_api64 / steam_api and provides safe no-op fallbacks.
+
+local M = {
+    installed = false,
+    intercepted_libs = {},
+    calls = {},
+}
+
+local function make_dummy_proxy(name)
+    local proxy = {}
+    local mt = {}
+    function mt.__index(_, key)
+        return function(...)
+            table.insert(M.calls, string.format("%s.%s", name, tostring(key)))
+            -- Common Steam init/check functions expect booleans or numbers
+            local k = tostring(key):lower()
+            if k:find("init") or k:find("restart") then
+                return false
+            elseif k:find("count") or k:find("get") or k:find("num") then
+                return 0
+            end
+            return false
+        end
+    end
+    function mt.__call(_, ...)
+        return false
+    end
+    return setmetatable(proxy, mt)
+end
+
+function M.install(opts)
+    opts = opts or {}
+    if M.installed then
+        return true
+    end
+
+    -- 1. Hook ffi.load so steam_api64 / steam_api never crashes on Android
+    local ok, ffi = pcall(require, "ffi")
+    if ok and ffi and ffi.load then
+        local orig_load = ffi.load
+        ffi.load = function(name, global)
+            local lname = tostring(name):lower()
+            if lname:find("steam_api") or lname:find("sdkencryptedappticket") then
+                table.insert(M.intercepted_libs, tostring(name))
+                return make_dummy_proxy(tostring(name))
+            end
+            return orig_load(name, global)
+        end
+    end
+
+    -- 2. Optional module preload stubs for game/steam.lua & game/steam_envinit.lua
+    if opts.preload_modules then
+        local steam_module = {
+            initialized = false,
+            available = false,
+            init = function() return false end,
+            shutdown = function() end,
+            update = function() end,
+            runCallbacks = function() end,
+            setAchievement = function() return false end,
+            getAchievement = function() return false end,
+            clearAchievement = function() return false end,
+            storeStats = function() return false end,
+            setRichPresence = function() return false end,
+            clearRichPresence = function() end,
+            isOverlayEnabled = function() return false end,
+            getPersonaName = function() return "AndroidPlayer" end,
+            getCurrentGameLanguage = function() return "english" end,
+        }
+        setmetatable(steam_module, {
+            __index = function(_, key)
+                return function(...)
+                    table.insert(M.calls, "steam." .. tostring(key))
+                    return false
+                end
+            end
+        })
+
+        package.preload["game.steam"] = function() return steam_module end
+        package.preload["game/steam"] = function() return steam_module end
+        package.preload["game.steam_envinit"] = function() return true end
+        package.preload["game/steam_envinit"] = function() return true end
+    end
+
+    M.installed = true
+    return true
+end
+
+return M

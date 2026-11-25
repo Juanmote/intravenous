@@ -1,0 +1,280 @@
+-- Intravenous Android Launcher (Engine + Launcher approach, zero copyrighted assets)
+-- Supports handhelds (16:9, 4:3, 1:1) with gamepad navigation + touch screens.
+
+local exe_mounter    = require("modules.exe_mounter")
+local bytecode_diag  = require("modules.bytecode_diag")
+local steam_stub     = require("modules.steam_stub")
+local touch_controls = require("modules.touch_controls")
+
+local state = {
+    candidates = {},
+    selected_idx = 1,
+    menu_idx = 1,
+    status = "Ready. Place your Steam intravenous.exe in /sdcard/Intravenous/ or the LÖVE save folder.",
+    diag_lines = {},
+    steam_stub_enabled = true,
+    show_touch_preview = false,
+    runtime = nil,
+    scroll_y = 0,
+}
+
+local menu_actions = {
+    { id = "scan",   label = "1. Scan for intravenous.exe" },
+    { id = "mount",  label = "2. Mount selected intravenous.exe" },
+    { id = "diag",   label = "3. Run Bytecode Diagnostics" },
+    { id = "steam",  label = "4. Toggle Steam Stub" },
+    { id = "touch",  label = "5. Touch Controls Mode" },
+    { id = "launch", label = "6. Experimental Launch (main.lua)" },
+}
+
+local function refresh_scan()
+    state.candidates = exe_mounter.scan()
+    if #state.candidates > 0 then
+        state.selected_idx = 1
+        state.status = string.format("Found %d candidate(s). Selected: %s", #state.candidates, state.candidates[1].path)
+    else
+        state.status = "No intravenous.exe found. Copy it to: " .. love.filesystem.getSaveDirectory() .. "/ or /sdcard/Intravenous/"
+    end
+end
+
+local function do_mount()
+    local entry = state.candidates[state.selected_idx]
+    if not entry then
+        state.status = "Nothing selected. Run Scan first."
+        return
+    end
+    state.status = "Mounting " .. entry.path .. "..."
+    local ok, msg = exe_mounter.mount_candidate(entry)
+    state.status = (ok and "[OK] " or "[ERR] ") .. tostring(msg)
+    if ok then
+        state.diag_lines = bytecode_diag.run_mounted_diagnostics(exe_mounter.MOUNT_POINT)
+    end
+end
+
+local function do_diag()
+    local mp = exe_mounter.mounted and exe_mounter.MOUNT_POINT or nil
+    state.diag_lines = bytecode_diag.run_mounted_diagnostics(mp)
+    state.status = "Diagnostics complete (saved to diag_log.txt)."
+end
+
+local function do_experimental_launch()
+    if not exe_mounter.mounted then
+        state.status = "Mount intravenous.exe first!"
+        return
+    end
+    if state.steam_stub_enabled then
+        steam_stub.install({ preload_modules = true })
+    end
+    -- Prepend mounted archive to package.path so require() finds Intravenous modules
+    local mp = exe_mounter.MOUNT_POINT
+    local loader = function(modname)
+        local rel = modname:gsub("%.", "/")
+        for _, p in ipairs({ mp .. "/" .. rel .. ".lua", mp .. "/" .. rel .. "/init.lua" }) do
+            if love.filesystem.getInfo(p) then
+                local chunk, err = love.filesystem.load(p)
+                if chunk then return chunk end
+                return "\n\tfailed loading " .. p .. ": " .. tostring(err)
+            end
+        end
+        return "\n\tno file in " .. mp .. " for " .. modname
+    end
+    table.insert(package.loaders or package.searchers, 2, loader)
+
+    local ok, err = pcall(function()
+        local main_chunk, lerr = love.filesystem.load(mp .. "/main.lua")
+        if not main_chunk then
+            error("Failed to load main.lua: " .. tostring(lerr))
+        end
+        main_chunk()
+        if love.load then
+            love.load({})
+        end
+    end)
+    if not ok then
+        state.status = "[LAUNCH ERR] " .. tostring(err)
+        table.insert(state.diag_lines, "")
+        table.insert(state.diag_lines, "=== LAUNCH ERROR ===")
+        table.insert(state.diag_lines, tostring(err))
+        love.filesystem.write("diag_log.txt", table.concat(state.diag_lines, "\n") .. "\n")
+    end
+end
+
+local function trigger_menu(id)
+    if id == "scan" then
+        refresh_scan()
+    elseif id == "mount" then
+        do_mount()
+    elseif id == "diag" then
+        do_diag()
+    elseif id == "steam" then
+        state.steam_stub_enabled = not state.steam_stub_enabled
+        state.status = "Steam Stub: " .. (state.steam_stub_enabled and "ON" or "OFF")
+    elseif id == "touch" then
+        touch_controls.cycle_mode()
+        state.status = "Touch Controls: " .. touch_controls.mode .. " (visible=" .. tostring(touch_controls.visible) .. ")"
+    elseif id == "launch" then
+        do_experimental_launch()
+    end
+end
+
+function love.load()
+    love.graphics.setBackgroundColor(0.07, 0.08, 0.10)
+    state.runtime = bytecode_diag.get_runtime_info()
+    touch_controls.refresh_gamepad_state()
+    touch_controls.layout(love.graphics.getWidth(), love.graphics.getHeight())
+    refresh_scan()
+    state.diag_lines = bytecode_diag.run_mounted_diagnostics(nil)
+end
+
+function love.resize(w, h)
+    touch_controls.layout(w, h)
+end
+
+function love.joystickadded()
+    touch_controls.refresh_gamepad_state()
+end
+
+function love.joystickremoved()
+    touch_controls.refresh_gamepad_state()
+end
+
+function love.keypressed(key)
+    if key == "up" or key == "w" then
+        state.menu_idx = ((state.menu_idx - 2) % #menu_actions) + 1
+    elseif key == "down" or key == "s" then
+        state.menu_idx = (state.menu_idx % #menu_actions) + 1
+    elseif key == "return" or key == "space" then
+        trigger_menu(menu_actions[state.menu_idx].id)
+    elseif key == "escape" then
+        love.event.quit()
+    end
+end
+
+function love.gamepadpressed(_, button)
+    touch_controls.refresh_gamepad_state()
+    if button == "dpup" then
+        state.menu_idx = ((state.menu_idx - 2) % #menu_actions) + 1
+    elseif button == "dpdown" then
+        state.menu_idx = (state.menu_idx % #menu_actions) + 1
+    elseif button == "a" then
+        trigger_menu(menu_actions[state.menu_idx].id)
+    elseif button == "leftshoulder" and #state.candidates > 0 then
+        state.selected_idx = ((state.selected_idx - 2) % #state.candidates) + 1
+    elseif button == "rightshoulder" and #state.candidates > 0 then
+        state.selected_idx = (state.selected_idx % #state.candidates) + 1
+    end
+end
+
+local button_rects = {}
+
+function love.mousepressed(x, y, btn)
+    if btn ~= 1 then return end
+    for i, r in ipairs(button_rects) do
+        if x >= r.x and x <= r.x + r.w and y >= r.y and y <= r.y + r.h then
+            state.menu_idx = i
+            trigger_menu(r.id)
+            return
+        end
+    end
+end
+
+function love.touchpressed(id, x, y)
+    for i, r in ipairs(button_rects) do
+        if x >= r.x and x <= r.x + r.w and y >= r.y and y <= r.y + r.h then
+            state.menu_idx = i
+            trigger_menu(r.id)
+            return
+        end
+    end
+    touch_controls.touchpressed(id, x, y)
+end
+
+function love.touchmoved(id, x, y)
+    touch_controls.touchmoved(id, x, y)
+end
+
+function love.touchreleased(id)
+    touch_controls.touchreleased(id)
+end
+
+function love.draw()
+    local w, h = love.graphics.getDimensions()
+    local pad = 16
+    local y = pad
+
+    -- Header
+    love.graphics.setColor(0.25, 0.90, 0.65)
+    love.graphics.print("INTRAVENOUS — ANDROID LAUNCHER (v0.0.1)", pad, y)
+    y = y + 22
+
+    local rt = state.runtime
+    love.graphics.setColor(0.80, 0.85, 0.90)
+    love.graphics.print(string.format("LÖVE %s | %s (%s) | Bytecode: %s [%s]",
+        rt.love_version, rt.jit_version, rt.jit_arch, rt.local_bytecode_header,
+        rt.header_matches_steam and "MATCH" or "MISMATCH"), pad, y)
+    y = y + 20
+
+    love.graphics.setColor(0.65, 0.72, 0.80)
+    love.graphics.print(string.format("Screen: %dx%d | Gamepads: %d | Touch UI: %s (%s) | Steam Stub: %s",
+        w, h, love.joystick.getJoystickCount(), touch_controls.mode,
+        touch_controls.visible and "ON" or "HIDDEN",
+        state.steam_stub_enabled and "ON" or "OFF"), pad, y)
+    y = y + 26
+
+    -- Status bar
+    love.graphics.setColor(0.14, 0.17, 0.22)
+    love.graphics.rectangle("fill", pad, y, w - pad * 2, 34, 6, 6)
+    love.graphics.setColor(0.95, 0.88, 0.45)
+    love.graphics.printf(state.status, pad + 8, y + 8, w - pad * 2 - 16, "left")
+    y = y + 44
+
+    -- Split layout: Left = Menu, Right = Diagnostics (stacks on narrow/1:1 screens)
+    local is_wide = (w >= h * 1.15)
+    local menu_w = is_wide and math.floor((w - pad * 3) * 0.40) or (w - pad * 2)
+    local btn_h = 34
+    button_rects = {}
+
+    for i, item in ipairs(menu_actions) do
+        local bx = pad
+        local by = y + (i - 1) * (btn_h + 6)
+        local selected = (i == state.menu_idx)
+        local label = item.label
+        if item.id == "steam" then
+            label = label .. ": " .. (state.steam_stub_enabled and "ON" or "OFF")
+        elseif item.id == "touch" then
+            label = label .. ": " .. touch_controls.mode:upper()
+        end
+
+        love.graphics.setColor(selected and 0.20 or 0.12, selected and 0.42 or 0.15, selected and 0.34 or 0.19)
+        love.graphics.rectangle("fill", bx, by, menu_w, btn_h, 6, 6)
+        love.graphics.setColor(selected and 0.35 or 0.28, selected and 0.95 or 0.33, selected and 0.70 or 0.40)
+        love.graphics.rectangle("line", bx, by, menu_w, btn_h, 6, 6)
+        love.graphics.setColor(1, 1, 1)
+        love.graphics.print(label, bx + 10, by + 9)
+
+        button_rects[i] = { x = bx, y = by, w = menu_w, h = btn_h, id = item.id }
+    end
+
+    -- Diagnostics panel
+    local dx = is_wide and (pad * 2 + menu_w) or pad
+    local dy = is_wide and y or (y + #menu_actions * (btn_h + 6) + 10)
+    local dw = is_wide and (w - dx - pad) or (w - pad * 2)
+    local dh = math.max(80, h - dy - pad)
+
+    love.graphics.setColor(0.10, 0.12, 0.15)
+    love.graphics.rectangle("fill", dx, dy, dw, dh, 6, 6)
+    love.graphics.setColor(0.24, 0.30, 0.38)
+    love.graphics.rectangle("line", dx, dy, dw, dh, 6, 6)
+
+    love.graphics.setScissor(dx + 6, dy + 6, dw - 12, dh - 12)
+    love.graphics.setColor(0.82, 0.90, 0.85)
+    local ly = dy + 8
+    for _, line in ipairs(state.diag_lines) do
+        love.graphics.print(line, dx + 10, ly)
+        ly = ly + 16
+    end
+    love.graphics.setScissor()
+
+    -- Draw virtual touch controls if active
+    touch_controls.draw()
+end

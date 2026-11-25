@@ -1,0 +1,31 @@
+# Build outputs & APKs
+*.apk
+*.aab
+*.love
+build/
+dist/
+out/
+
+# Local SDK/NDK & Gradle
+local.properties
+.gradle/
+
+# Copyrighted game files (NEVER commit!)
+intravenous.exe
+*.gdsmap
+*.ogg
+*.wav
+*.png
+*.jpg
+*.ttf
+*.otf
+game_data/
+extracted/
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+.vscode/
+.idea/
