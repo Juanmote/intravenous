@@ -64,6 +64,20 @@ function M.install(opts)
                 end,
             })
         end
+
+        if ffi.metatype then
+            local orig_metatype = ffi.metatype
+            ffi.metatype = function(ct, mt)
+                local ok_m, res = pcall(orig_metatype, ct, mt)
+                if ok_m then
+                    return res
+                end
+                if tostring(res):find("protected metatable") then
+                    return type(ct) == "string" and ffi.typeof(ct) or ct
+                end
+                error(res, 2)
+            end
+        end
     end
 
     -- 2. Note: Intravenous's own game/steam_envinit.lua sets up MODENV and

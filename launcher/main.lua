@@ -253,8 +253,8 @@ end
 
 local button_rects = {}
 
-function love.mousepressed(x, y, btn)
-    if btn ~= 1 then return end
+function love.mousepressed(x, y, btn, istouch)
+    if btn ~= 1 or istouch then return end
     for i, r in ipairs(button_rects) do
         if x >= r.x and x <= r.x + r.w and y >= r.y and y <= r.y + r.h then
             state.menu_idx = i
