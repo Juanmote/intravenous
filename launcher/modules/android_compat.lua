@@ -124,6 +124,46 @@ function M.install()
         end
     end
 
+    -- 6. Inject Android shims (Win32 ffi.C + filesystem helpers) into every love.thread worker
+    if love.thread and love.thread.newThread then
+        local orig_newThread = love.thread.newThread
+        local THREAD_BOOTSTRAP = [[
+do
+    local ok_ffi, ffi = pcall(require, "ffi")
+    if ok_ffi and ffi and ffi.C then
+        local orig_C = ffi.C
+        ffi.C = setmetatable({
+            GetUserDefaultUILanguage = function() return 0x040A end,
+        }, { __index = function(_, k) return orig_C[k] end })
+    end
+    pcall(require, "love.filesystem")
+    if love and love.filesystem then
+        if not love.filesystem.getCurrentDirectory then
+            love.filesystem.getCurrentDirectory = function() return {} end
+        end
+        if not love.filesystem.setCurrentDirectory then
+            love.filesystem.setCurrentDirectory = function() return true end
+        end
+        if not love.filesystem.clearCurrentDirectory then
+            love.filesystem.clearCurrentDirectory = function() return true end
+        end
+    end
+end
+]]
+        love.thread.newThread = function(arg)
+            if type(arg) == "string" then
+                if not arg:find("\n") and love.filesystem.getInfo(arg) then
+                    local wrapped = THREAD_BOOTSTRAP ..
+                        string.format("\nlocal _fn = assert(love.filesystem.load(%q))\nreturn _fn(...)\n", arg)
+                    return orig_newThread(wrapped)
+                elseif arg:sub(1, 4) ~= "\27LJ\2" then
+                    return orig_newThread(THREAD_BOOTSTRAP .. "\n" .. arg)
+                end
+            end
+            return orig_newThread(arg)
+        end
+    end
+
     M.installed = true
 end
 

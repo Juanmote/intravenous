@@ -183,8 +183,10 @@ local function do_experimental_launch()
             error("Failed to load main.lua: " .. tostring(lerr))
         end
         main_chunk()
+        local last_err_banner = nil
         local game_threaderror = love.threaderror
         love.threaderror = function(thread, errstr)
+            last_err_banner = "THREAD ERR: " .. tostring(errstr)
             save_and_copy_error("THREAD ERROR (copied to clipboard)", tostring(errstr), req_trace)
             if game_threaderror then
                 return game_threaderror(thread, errstr)
@@ -192,6 +194,32 @@ local function do_experimental_launch()
         end
         if love.load then
             love.load(_G.arg)
+        end
+        local dbg_frames = 0
+        local game_update = love.update
+        local game_draw = love.draw
+        love.update = function(dt)
+            dbg_frames = dbg_frames + 1
+            if game_update then game_update(dt) end
+        end
+        love.draw = function()
+            if game_draw then game_draw() end
+            love.graphics.push("all")
+            love.graphics.origin()
+            love.graphics.setShader()
+            love.graphics.setCanvas()
+            if last_err_banner then
+                love.graphics.setColor(0.8, 0.1, 0.1, 0.85)
+                love.graphics.rectangle("fill", 8, 8, love.graphics.getWidth() - 16, 48)
+                love.graphics.setColor(1, 1, 1, 1)
+                love.graphics.printf(last_err_banner, 14, 14, love.graphics.getWidth() - 28, "left")
+            else
+                love.graphics.setColor(0, 0, 0, 0.45)
+                love.graphics.rectangle("fill", 6, 6, 170, 20)
+                love.graphics.setColor(0.3, 1, 0.6, 0.9)
+                love.graphics.print(string.format("IV-AND F:%d %dx%d", dbg_frames, love.graphics.getWidth(), love.graphics.getHeight()), 10, 9)
+            end
+            love.graphics.pop()
         end
     end, function(e)
         return debug.traceback(tostring(e), 2)
