@@ -95,7 +95,9 @@ end
 
 local FLOAT_TYPES = {
     float = true, number = true,
+    int = true, uint = true,
     vec2 = true, vec3 = true, vec4 = true,
+    ivec2 = true, ivec3 = true, ivec4 = true,
     mat2 = true, mat3 = true, mat4 = true,
 }
 
@@ -125,12 +127,17 @@ local function patch_glsl_for_es3(code, defaults, force_glsl3)
     patched = qualify_uniforms_highp(patched)
 
     -- Fix common int/float literal mismatches in strict GLSL ES
+    patched = patched:gsub("(const%s+float%s+[%w_]+%s*=%s*)(%d+)%s*;", "%1%2.0;")
+    patched = patched:gsub("([^%d.])(%d+)%s*%*%s*0%.5", "%1%2.0 * 0.5")
     patched = patched:gsub("PI%s*%*%s*2%s*;", "PI * 2.0;")
     patched = patched:gsub("magnitude%s*%*%s*2%s*;", "magnitude * 2.0;")
     patched = patched:gsub("scaleDiv%s*%-%s*1%s*;", "scaleDiv - 1.0;")
     patched = patched:gsub("pow%((.-),%s*(%d+)%s*%)", "pow(%1, %2.0)")
     patched = patched:gsub("(%w+)%s*<%s*halfBufDiv", "float(%1) < halfBufDiv")
     patched = patched:gsub("([%w_]+)%s*<%s*bufDiv", "float(%1) < bufDiv")
+    patched = patched:gsub("%*%s*penumbraStrength%s*%*", "* float(penumbraStrength) *")
+    patched = patched:gsub("stepCount%s*%*%s*3%.0", "float(stepCount) * 3.0")
+    patched = patched:gsub("%(i%s*%+%s*1%.0%)", "(float(i) + 1.0)")
     patched = patched:gsub("if%s*%(%s*center%.r%s*==", "if (center ==")
 
     -- `sample` is a reserved keyword in GLSL ES 3.00+

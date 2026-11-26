@@ -139,6 +139,20 @@ local function do_experimental_launch()
         end
     end
 
+    -- Snapshot & clear launcher callbacks so invisible launcher buttons can't fire inside Intravenous
+    local cb_names = {
+        "update", "draw", "resize", "keypressed", "keyreleased",
+        "mousepressed", "mousereleased", "mousemoved",
+        "touchpressed", "touchmoved", "touchreleased",
+        "gamepadpressed", "gamepadreleased", "gamepadaxis",
+        "joystickadded", "joystickremoved",
+    }
+    local saved_cbs = {}
+    for _, name in ipairs(cb_names) do
+        saved_cbs[name] = love[name]
+        love[name] = nil
+    end
+
     -- Clear launcher's own main/conf from package.loaded
     package.loaded["main"] = nil
     package.loaded["conf"] = nil
@@ -166,8 +180,11 @@ local function do_experimental_launch()
     end)
 
     if not ok then
-        -- Restore require, package.loaded, and launcher mount
+        -- Restore require, callbacks, package.loaded, and launcher mount
         _G.require = orig_require
+        for _, name in ipairs(cb_names) do
+            love[name] = saved_cbs[name]
+        end
         for k in pairs(package.loaded) do
             if saved_loaded[k] == nil then
                 package.loaded[k] = nil

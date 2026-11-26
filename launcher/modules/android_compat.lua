@@ -46,6 +46,84 @@ function M.install()
         end
     end
 
+    -- 4. Guard love.graphics.newCanvas for unsupported OpenGL ES canvas formats (e.g. rg11b10f)
+    if love.graphics and love.graphics.newCanvas then
+        local orig_newCanvas = love.graphics.newCanvas
+        local formats = love.graphics.getCanvasFormats and love.graphics.getCanvasFormats() or {}
+        local fallback_order = { "rgba16f", "rgba8", "normal" }
+
+        local function pick_supported_format(req)
+            if not req or formats[req] then
+                return req
+            end
+            for _, cand in ipairs(fallback_order) do
+                if formats[cand] then
+                    return cand
+                end
+            end
+            return "normal"
+        end
+
+        love.graphics.newCanvas = function(a, b, c, d)
+            -- Handle newCanvas(w, h, settings) and newCanvas(w, h, layers, settings)
+            if type(c) == "table" and c.format and not formats[c.format] then
+                local copy = {}
+                for k, v in pairs(c) do copy[k] = v end
+                copy.format = pick_supported_format(c.format)
+                c = copy
+            elseif type(d) == "table" and d.format and not formats[d.format] then
+                local copy = {}
+                for k, v in pairs(d) do copy[k] = v end
+                copy.format = pick_supported_format(d.format)
+                d = copy
+            end
+            local ok, res = pcall(orig_newCanvas, a, b, c, d)
+            if ok then return res end
+            -- Final safety fallback to default format
+            if type(c) == "table" then
+                local copy = {}
+                for k, v in pairs(c) do copy[k] = v end
+                copy.format = "normal"
+                return orig_newCanvas(a, b, copy, d)
+            end
+            error(res, 2)
+        end
+    end
+
+    -- 5. Polyfill custom love.filesystem mod-directory helpers present in Intravenous's Steam love.dll
+    if love.filesystem then
+        local custom_dirs = {}
+        if not love.filesystem.getCurrentDirectory then
+            love.filesystem.getCurrentDirectory = function()
+                local copy = {}
+                for i, v in ipairs(custom_dirs) do copy[i] = v end
+                return copy
+            end
+        end
+        if not love.filesystem.setCurrentDirectory then
+            love.filesystem.setCurrentDirectory = function(dir)
+                if dir then
+                    table.insert(custom_dirs, dir)
+                end
+                return true
+            end
+        end
+        if not love.filesystem.clearCurrentDirectory then
+            love.filesystem.clearCurrentDirectory = function(dir)
+                if not dir then
+                    custom_dirs = {}
+                else
+                    for i = #custom_dirs, 1, -1 do
+                        if custom_dirs[i] == dir then
+                            table.remove(custom_dirs, i)
+                        end
+                    end
+                end
+                return true
+            end
+        end
+    end
+
     M.installed = true
 end
 
