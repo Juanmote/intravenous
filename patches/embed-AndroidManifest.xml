@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest
+    package="org.love2d.android.executable"
+    xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools" >
+
+  <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
+
+  <application
+      android:icon="@drawable/love"
+      android:roundIcon="@drawable/love"
+      android:label="Intravenous"
+      tools:replace="android:label,android:icon" >
+    <activity
+        android:name="org.love2d.android.GameActivity"
+        android:label="Intravenous"
+        android:screenOrientation="sensorLandscape"
+        android:resizeableActivity="true"
+        tools:replace="android:label,android:screenOrientation,android:resizeableActivity" >
+    </activity>
+  </application>
+</manifest>

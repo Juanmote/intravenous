@@ -1,5 +1,5 @@
--- Scans for user-supplied intravenous.exe (or intravenous.love) and mounts its ZIP payload.
--- Supports both direct PhysFS mount (in save dir) and stripping the PE header (offset 70656 / auto-detected PK\x03\x04).
+-- Locates, imports (via native Android SAF picker to MicroSD/External storage), and mounts
+-- user-supplied intravenous.exe / intravenous_payload.zip without touching internal storage when SD is present.
 
 local M = {
     KNOWN_ZIP_OFFSET = 70656,
@@ -7,96 +7,172 @@ local M = {
     CACHE_ZIP_NAME = "intravenous_payload.zip",
     mounted = false,
     mounted_source = nil,
+    mounted_is_external = false,
 }
 
-local function candidate_external_paths()
-    local save_dir = love.filesystem.getSaveDirectory()
-    return {
-        save_dir .. "/intravenous.exe",
-        save_dir .. "/intravenous.love",
-        save_dir .. "/" .. M.CACHE_ZIP_NAME,
-        "/sdcard/Intravenous/intravenous.exe",
-        "/sdcard/Intravenous/intravenous.love",
-        "/sdcard/Download/intravenous.exe",
-        "/sdcard/Download/intravenous.love",
-        "/sdcard/lovegame/intravenous.exe",
-        "/storage/emulated/0/Intravenous/intravenous.exe",
-        "/storage/emulated/0/Download/intravenous.exe",
-        "/storage/emulated/0/Android/data/org.love2d.android/files/save/intravenous_android/intravenous.exe",
-        "/storage/emulated/0/Android/data/org.love2d.android/files/save/lovegame/intravenous.exe",
-    }
-end
-
 local function file_info(path)
-    local f, err = io.open(path, "rb")
-    if not f then
-        return nil, err
-    end
-    local size = f:seek("end")
+    if not path or path == "" then return nil end
+    local f = io.open(path, "rb")
+    if not f then return nil end
+    local size = f:seek("end") or 0
     f:close()
+    if size <= 0 then return nil end
     return { path = path, size = size }
 end
 
+-- Returns list of writable storage directories: { { removable=bool, label=string, path=string }, ... }
+-- Removable MicroSD cards appear FIRST when mounted.
+function M.get_storage_dirs()
+    local dirs = {}
+    if love.filesystem._ivGetStorageDirs then
+        local raw = love.filesystem._ivGetStorageDirs() or ""
+        for line in raw:gmatch("[^\r\n]+") do
+            local rem, label, path = line:match("^([01])|(.-)|(.+)$")
+            if path and path ~= "" then
+                table.insert(dirs, {
+                    removable = (rem == "1"),
+                    label = label,
+                    path = path,
+                })
+            end
+        end
+    end
+    if #dirs == 0 then
+        table.insert(dirs, {
+            removable = false,
+            label = "App Save Folder",
+            path = love.filesystem.getSaveDirectory(),
+        })
+    end
+    return dirs
+end
+
+function M.has_native_picker()
+    return type(love.filesystem._ivPickGameFile) == "function" and love.system.getOS() == "Android"
+end
+
+function M.open_native_picker(target_dir)
+    if not M.has_native_picker() then
+        return false, "Native picker only available on Android APK"
+    end
+    return love.filesystem._ivPickGameFile(target_dir or "")
+end
+
+function M.get_import_status()
+    if not love.filesystem._ivGetImportStatus then
+        return { state = "idle", progress = 0, message = "", result_path = "" }
+    end
+    local raw = love.filesystem._ivGetImportStatus() or "idle|0||"
+    local st, prog, msg, res = raw:match("^([^|]*)|([^|]*)|([^|]*)|(.*)$")
+    return {
+        state = st or "idle",
+        progress = tonumber(prog) or 0,
+        message = msg or "",
+        result_path = res or "",
+    }
+end
+
+function M.get_saved_payload_path()
+    if love.filesystem._ivGetSavedPayloadPath then
+        local p = love.filesystem._ivGetSavedPayloadPath()
+        if p and p ~= "" and file_info(p) then
+            return p
+        end
+    end
+    return nil
+end
+
+function M.set_saved_payload_path(path)
+    if love.filesystem._ivSetSavedPayloadPath then
+        love.filesystem._ivSetSavedPayloadPath(path or "")
+    end
+end
+
+-- Scans saved payload path, all Android external/MicroSD app dirs, save dir, and legacy paths.
 function M.scan()
     local found = {}
     local seen = {}
 
-    -- Check LÖVE save dir items first
-    for _, name in ipairs({ M.CACHE_ZIP_NAME, "intravenous.love", "intravenous.exe" }) do
-        local info = love.filesystem.getInfo(name)
-        if info and info.type == "file" then
-            local full = love.filesystem.getSaveDirectory() .. "/" .. name
-            seen[full] = true
-            table.insert(found, {
-                path = full,
-                save_name = name,
-                size = info.size or 0,
-                in_save_dir = true,
-            })
+    local function add_if_exists(path, meta)
+        if not path or path == "" or seen[path] then return end
+        local info = file_info(path)
+        if info then
+            seen[path] = true
+            info.in_save_dir = meta.in_save_dir or false
+            info.save_name = meta.save_name
+            info.is_payload = meta.is_payload or false
+            info.storage_label = meta.storage_label or "External"
+            table.insert(found, info)
         end
     end
 
-    -- Check external paths via io.open
-    for _, path in ipairs(candidate_external_paths()) do
-        if not seen[path] then
-            local info = file_info(path)
-            if info then
-                seen[path] = true
-                info.in_save_dir = false
-                table.insert(found, info)
+    -- 1. Saved path from Android SharedPreferences (e.g., MicroSD card!)
+    local saved = M.get_saved_payload_path()
+    if saved then
+        add_if_exists(saved, { is_payload = true, storage_label = "Saved Location" })
+    end
+
+    -- 2. All Android external/MicroSD app dirs (MicroSD first!)
+    for _, d in ipairs(M.get_storage_dirs()) do
+        add_if_exists(d.path .. "/" .. M.CACHE_ZIP_NAME, { is_payload = true, storage_label = d.label })
+        add_if_exists(d.path .. "/intravenous.love", { is_payload = true, storage_label = d.label })
+        add_if_exists(d.path .. "/intravenous.exe", { is_payload = false, storage_label = d.label })
+    end
+
+    -- 3. LÖVE save dir
+    local save_dir = love.filesystem.getSaveDirectory()
+    for _, name in ipairs({ M.CACHE_ZIP_NAME, "intravenous.love", "intravenous.exe" }) do
+        local info = love.filesystem.getInfo(name)
+        if info and info.type == "file" then
+            local full = save_dir .. "/" .. name
+            if not seen[full] then
+                seen[full] = true
+                table.insert(found, {
+                    path = full,
+                    save_name = name,
+                    size = info.size or 0,
+                    in_save_dir = true,
+                    is_payload = (name ~= "intravenous.exe"),
+                    storage_label = "Save Dir",
+                })
             end
         end
+    end
+
+    -- 4. Legacy shared folders (fallback)
+    local legacy = {
+        "/sdcard/Intravenous/intravenous_payload.zip",
+        "/sdcard/Intravenous/intravenous.exe",
+        "/sdcard/Download/intravenous.exe",
+        "/storage/emulated/0/Intravenous/intravenous.exe",
+        "/storage/emulated/0/Download/intravenous.exe",
+        "/storage/emulated/0/Android/data/org.love2d.android/files/save/intravenous_android/" .. M.CACHE_ZIP_NAME,
+        "/storage/emulated/0/Android/data/org.love2d.android/files/save/intravenous_android/intravenous.exe",
+    }
+    for _, p in ipairs(legacy) do
+        add_if_exists(p, { is_payload = p:sub(-4) == ".zip", storage_label = "Shared Storage" })
     end
 
     return found
 end
 
--- Finds the ZIP local file header ("PK\x03\x04") inside a fused .exe or .zip/.love
 function M.find_zip_offset(path)
     local f, err = io.open(path, "rb")
     if not f then
         return nil, "Cannot open file: " .. tostring(err)
     end
 
-    -- 1. Check offset 0 (pure .zip / .love)
     f:seek("set", 0)
-    local magic0 = f:read(4)
-    if magic0 == "PK\x03\x04" then
+    if f:read(4) == "PK\x03\x04" then
         f:close()
         return 0
     end
 
-    -- 2. Check known Intravenous Steam offset (70656)
-    local ok_seek = f:seek("set", M.KNOWN_ZIP_OFFSET)
-    if ok_seek then
-        local magic = f:read(4)
-        if magic == "PK\x03\x04" then
-            f:close()
-            return M.KNOWN_ZIP_OFFSET
-        end
+    if f:seek("set", M.KNOWN_ZIP_OFFSET) and f:read(4) == "PK\x03\x04" then
+        f:close()
+        return M.KNOWN_ZIP_OFFSET
     end
 
-    -- 3. Scan first 4 MB for PK\x03\x04
     f:seek("set", 0)
     local chunk_size = 65536
     local max_scan = 4 * 1024 * 1024
@@ -117,31 +193,28 @@ function M.find_zip_offset(path)
     end
 
     f:close()
-    return nil, "ZIP header (PK\\x03\\x04) not found in first 4 MB"
+    return nil, "ZIP header (PK\\x03\\x04) not found"
 end
 
--- Copies the ZIP payload (starting at zip_offset) into LÖVE save directory as CACHE_ZIP_NAME
--- so PhysFS can mount it cleanly regardless of Android storage restrictions or PE stub.
-function M.extract_zip_payload(src_path, zip_offset, on_progress)
+function M.extract_zip_payload(src_path, zip_offset, target_dir)
     local fin, err = io.open(src_path, "rb")
     if not fin then
         return false, "Failed to open source: " .. tostring(err)
     end
-    local total_size = fin:seek("end") or 0
-    local payload_size = total_size - zip_offset
     fin:seek("set", zip_offset)
 
-    local dst_path = love.filesystem.getSaveDirectory() .. "/" .. M.CACHE_ZIP_NAME
-    -- Ensure save dir exists
-    love.filesystem.createDirectory("")
+    local dst_dir = target_dir or love.filesystem.getSaveDirectory()
+    if dst_dir == love.filesystem.getSaveDirectory() then
+        love.filesystem.createDirectory("")
+    end
+    local dst_path = dst_dir .. "/" .. M.CACHE_ZIP_NAME
     local fout, werr = io.open(dst_path, "wb")
     if not fout then
         fin:close()
-        return false, "Failed to create cache zip: " .. tostring(werr)
+        return false, "Failed to create payload zip: " .. tostring(werr)
     end
 
-    local buf_size = 1024 * 1024 -- 1 MB chunks
-    local written = 0
+    local buf_size = 1024 * 1024
     while true do
         local chunk = fin:read(buf_size)
         if not chunk or #chunk == 0 then break end
@@ -151,54 +224,97 @@ function M.extract_zip_payload(src_path, zip_offset, on_progress)
             fout:close()
             return false, "Write error: " .. tostring(write_err)
         end
-        written = written + #chunk
-        if on_progress then
-            on_progress(written, payload_size)
-        end
     end
 
     fin:close()
     fout:close()
-    return true, M.CACHE_ZIP_NAME
+    M.set_saved_payload_path(dst_path)
+    return true, dst_path
 end
 
-function M.mount_candidate(entry, mount_point)
-    mount_point = mount_point or M.MOUNT_POINT
-    if M.mounted then
+function M.unmount()
+    if M.mounted and M.mounted_source then
         love.filesystem.unmount(M.mounted_source)
-        M.mounted = false
-        M.mounted_source = nil
     end
+    M.mounted = false
+    M.mounted_source = nil
+    M.mounted_is_external = false
+end
 
-    -- Case 1: Already inside save dir — try mounting directly first!
-    if entry.in_save_dir and entry.save_name then
-        local ok = love.filesystem.mount(entry.save_name, mount_point, true)
-        if ok then
+local function mount_path(source, is_external, mount_point, append)
+    if is_external and love.filesystem._ivMountExternal then
+        return love.filesystem._ivMountExternal(source, mount_point, append)
+    end
+    return love.filesystem.mount(source, mount_point, append)
+end
+
+function M.mount_candidate(entry, mount_point, target_dir)
+    mount_point = mount_point or M.MOUNT_POINT
+    M.unmount()
+
+    -- Case 1: Native external mount directly from MicroSD / External storage (zero copy!)
+    if love.filesystem._ivMountExternal and entry.path then
+        if mount_path(entry.path, true, mount_point, true) then
             M.mounted = true
-            M.mounted_source = entry.save_name
-            return true, "Mounted directly from save dir: " .. entry.save_name
+            M.mounted_source = entry.path
+            M.mounted_is_external = true
+            M.set_saved_payload_path(entry.path)
+            return true, "Mounted directly: " .. entry.path
         end
     end
 
-    -- Case 2: Detect ZIP offset and copy pure ZIP payload into save dir
+    -- Case 2: Already inside LÖVE save dir
+    if entry.in_save_dir and entry.save_name then
+        if mount_path(entry.save_name, false, mount_point, true) then
+            M.mounted = true
+            M.mounted_source = entry.save_name
+            M.mounted_is_external = false
+            return true, "Mounted from save dir: " .. entry.save_name
+        end
+    end
+
+    -- Case 3: Extract ZIP payload (offset 70656 / auto) into target_dir (MicroSD preferred!)
     local offset, err = M.find_zip_offset(entry.path)
     if not offset then
         return false, err
     end
 
-    local ok_ext, res = M.extract_zip_payload(entry.path, offset)
+    local ok_ext, dst_path = M.extract_zip_payload(entry.path, offset, target_dir)
     if not ok_ext then
-        return false, res
+        return false, dst_path
     end
 
-    local ok_mount = love.filesystem.mount(M.CACHE_ZIP_NAME, mount_point, true)
-    if not ok_mount then
-        return false, "PhysFS failed to mount extracted payload: " .. M.CACHE_ZIP_NAME
+    local use_ext = (love.filesystem._ivMountExternal ~= nil)
+    local src = use_ext and dst_path or M.CACHE_ZIP_NAME
+    if not mount_path(src, use_ext, mount_point, true) then
+        return false, "PhysFS failed to mount: " .. tostring(src)
     end
 
     M.mounted = true
-    M.mounted_source = M.CACHE_ZIP_NAME
-    return true, string.format("Extracted (offset %d) & mounted %s", offset, M.CACHE_ZIP_NAME)
+    M.mounted_source = src
+    M.mounted_is_external = use_ext
+    return true, string.format("Extracted (offset %d) & mounted %s", offset, dst_path)
+end
+
+function M.remount_at_root()
+    if not M.mounted or not M.mounted_source then
+        return false
+    end
+    local src = M.mounted_source
+    local is_ext = M.mounted_is_external
+    love.filesystem.unmount(src)
+    local ok = mount_path(src, is_ext, "", false)
+    if not ok then
+        mount_path(src, is_ext, M.MOUNT_POINT, true)
+        return false
+    end
+    return true
+end
+
+function M.restore_launcher_mount()
+    if not M.mounted or not M.mounted_source then return end
+    love.filesystem.unmount(M.mounted_source)
+    mount_path(M.mounted_source, M.mounted_is_external, M.MOUNT_POINT, true)
 end
 
 return M

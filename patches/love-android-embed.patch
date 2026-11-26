@@ -1,0 +1,406 @@
+diff --git a/app/build.gradle b/app/build.gradle
+index 72bcd7a4..a076e7fb 100644
+--- a/app/build.gradle
++++ b/app/build.gradle
+@@ -24,6 +24,9 @@ android {
+         }
+         embed {
+             dimension 'mode'
++            applicationId 'com.juanmote.intravenous'
++            versionCode 1
++            versionName '0.1.0'
+         }
+         record {
+             dimension 'recording'
+diff --git a/love/src/main/java/org/love2d/android/GameActivity.java b/love/src/main/java/org/love2d/android/GameActivity.java
+index b8607731..34ef953b 100644
+--- a/love/src/main/java/org/love2d/android/GameActivity.java
++++ b/love/src/main/java/org/love2d/android/GameActivity.java
+@@ -34,17 +34,21 @@ import java.util.List;
+ import java.util.Map;
+ 
+ import android.Manifest;
++import android.app.Activity;
+ import android.app.AlertDialog;
+ import android.content.Context;
+ import android.content.DialogInterface;
+ import android.content.Intent;
++import android.content.SharedPreferences;
+ import android.content.pm.ApplicationInfo;
+ import android.content.res.AssetManager;
++import android.database.Cursor;
+ import android.media.AudioManager;
+ import android.net.Uri;
+ import android.os.Bundle;
+ import android.os.Environment;
+ import android.os.Vibrator;
++import android.provider.OpenableColumns;
+ import android.util.Log;
+ import android.util.DisplayMetrics;
+ import android.view.*;
+@@ -61,16 +65,24 @@ public class GameActivity extends SDLActivity {
+     protected final int[] recordAudioRequestDummy = new int[1];
+     public static final int EXTERNAL_STORAGE_REQUEST_CODE = 2;
+     public static final int RECORD_AUDIO_REQUEST_CODE = 3;
+-    private static boolean immersiveActive = false;
++    public static final int IV_PICK_FILE_REQUEST_CODE = 7701;
++    private static boolean immersiveActive = true;
+     private static boolean needToCopyGameInArchive = false;
+     private boolean storagePermissionUnnecessary = false;
+-    private boolean shortEdgesMode = false;
++    private boolean shortEdgesMode = true;
+     public boolean embed = false;
+     public int safeAreaTop = 0;
+     public int safeAreaLeft = 0;
+     public int safeAreaBottom = 0;
+     public int safeAreaRight = 0;
+ 
++    // Intravenous SAF file picker + streaming ZIP extraction state
++    private volatile String ivImportState = "idle";
++    private volatile float ivImportProgress = 0.0f;
++    private volatile String ivImportMessage = "";
++    private volatile String ivImportResultPath = "";
++    private volatile String ivTargetDir = "";
++
+     private static native void nativeSetDefaultStreamValues(int sampleRate, int framesPerBurst);
+ 
+     @Override
+@@ -124,9 +136,10 @@ public class GameActivity extends SDLActivity {
+         nativeSetDefaultStreamValues(getAudioFreq(), getAudioSMP());
+ 
+         if (android.os.Build.VERSION.SDK_INT >= 28) {
+-            getWindow().getAttributes().layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_NEVER;
+-            shortEdgesMode = false;
++            getWindow().getAttributes().layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
++            shortEdgesMode = true;
+         }
++        applyImmersiveFullscreen();
+     }
+ 
+     @Override
+@@ -272,6 +285,47 @@ public class GameActivity extends SDLActivity {
+     @Override
+     public void onResume() {
+         super.onResume();
++        applyImmersiveFullscreen();
++    }
++
++    @Override
++    public void onWindowFocusChanged(boolean hasFocus) {
++        super.onWindowFocusChanged(hasFocus);
++        if (hasFocus) {
++            applyImmersiveFullscreen();
++        }
++    }
++
++    private void applyImmersiveFullscreen() {
++        runOnUiThread(new Runnable() {
++            @Override
++            public void run() {
++                try {
++                    Window window = getWindow();
++                    if (window == null) return;
++                    if (android.os.Build.VERSION.SDK_INT >= 28) {
++                        WindowManager.LayoutParams lp = window.getAttributes();
++                        lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
++                        window.setAttributes(lp);
++                        shortEdgesMode = true;
++                    }
++                    View decor = window.getDecorView();
++                    if (decor != null) {
++                        int flags = View.SYSTEM_UI_FLAG_LAYOUT_STABLE
++                            | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
++                            | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
++                            | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
++                            | View.SYSTEM_UI_FLAG_FULLSCREEN;
++                        if (android.os.Build.VERSION.SDK_INT >= 19) {
++                            flags |= View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY;
++                        }
++                        decor.setSystemUiVisibility(flags);
++                    }
++                } catch (Exception e) {
++                    Log.w("GameActivity", "applyImmersiveFullscreen failed: " + e.getMessage());
++                }
++            }
++        });
+     }
+ 
+     @Keep
+@@ -284,6 +338,9 @@ public class GameActivity extends SDLActivity {
+         }
+ 
+         immersiveActive = immersive_mode;
++        if (immersive_mode) {
++            applyImmersiveFullscreen();
++        }
+     }
+ 
+     @Keep
+@@ -291,6 +348,267 @@ public class GameActivity extends SDLActivity {
+         return immersiveActive;
+     }
+ 
++    @Keep
++    public String getIvStorageDirs() {
++        StringBuilder sb = new StringBuilder();
++        try {
++            File[] dirs = getExternalFilesDirs(null);
++            if (dirs != null) {
++                // List removable MicroSD cards first, then primary external storage
++                for (int pass = 0; pass < 2; pass++) {
++                    for (int i = 0; i < dirs.length; i++) {
++                        File d = dirs[i];
++                        if (d == null) continue;
++                        boolean removable = false;
++                        if (android.os.Build.VERSION.SDK_INT >= 21) {
++                            try {
++                                removable = Environment.isExternalStorageRemovable(d);
++                            } catch (Exception ignored) {
++                                removable = (i > 0);
++                            }
++                        } else {
++                            removable = (i > 0);
++                        }
++                        if ((pass == 0 && !removable) || (pass == 1 && removable)) {
++                            continue;
++                        }
++                        if (!d.exists()) {
++                            d.mkdirs();
++                        }
++                        String label = removable ? "MicroSD (External)" : "Internal Shared Storage";
++                        sb.append(removable ? "1" : "0")
++                          .append("|")
++                          .append(label)
++                          .append("|")
++                          .append(d.getAbsolutePath())
++                          .append("\n");
++                    }
++                }
++            }
++        } catch (Exception e) {
++            Log.e("GameActivity", "getIvStorageDirs error: " + e.getMessage());
++        }
++        return sb.toString();
++    }
++
++    @Keep
++    public String getIvSavedPayloadPath() {
++        try {
++            SharedPreferences prefs = getSharedPreferences("intravenous_prefs", Context.MODE_PRIVATE);
++            String p = prefs.getString("payload_path", "");
++            if (p != null && p.length() > 0 && new File(p).exists()) {
++                return p;
++            }
++        } catch (Exception e) {
++            Log.e("GameActivity", "getIvSavedPayloadPath error: " + e.getMessage());
++        }
++        return "";
++    }
++
++    @Keep
++    public void setIvSavedPayloadPath(String path) {
++        try {
++            SharedPreferences prefs = getSharedPreferences("intravenous_prefs", Context.MODE_PRIVATE);
++            prefs.edit().putString("payload_path", path != null ? path : "").apply();
++        } catch (Exception e) {
++            Log.e("GameActivity", "setIvSavedPayloadPath error: " + e.getMessage());
++        }
++    }
++
++    @Keep
++    public boolean openIvFilePicker(final String targetDir) {
++        ivTargetDir = (targetDir != null && targetDir.length() > 0) ? targetDir : "";
++        ivImportState = "picking";
++        ivImportProgress = 0.0f;
++        ivImportMessage = "Select intravenous.exe or .zip...";
++        ivImportResultPath = "";
++        runOnUiThread(new Runnable() {
++            @Override
++            public void run() {
++                try {
++                    Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
++                    intent.addCategory(Intent.CATEGORY_OPENABLE);
++                    intent.setType("*/*");
++                    startActivityForResult(intent, IV_PICK_FILE_REQUEST_CODE);
++                } catch (Exception e) {
++                    ivImportState = "error";
++                    ivImportMessage = "Cannot open file picker: " + e.getMessage();
++                }
++            }
++        });
++        return true;
++    }
++
++    @Keep
++    public String getIvImportStatus() {
++        return ivImportState + "|" + ivImportProgress + "|" + ivImportMessage + "|" + ivImportResultPath;
++    }
++
++    private long queryUriSize(Uri uri) {
++        long size = -1;
++        Cursor cursor = null;
++        try {
++            cursor = getContentResolver().query(uri, new String[]{ OpenableColumns.SIZE }, null, null, null);
++            if (cursor != null && cursor.moveToFirst()) {
++                int idx = cursor.getColumnIndex(OpenableColumns.SIZE);
++                if (idx >= 0 && !cursor.isNull(idx)) {
++                    size = cursor.getLong(idx);
++                }
++            }
++        } catch (Exception ignored) {
++        } finally {
++            if (cursor != null) cursor.close();
++        }
++        return size;
++    }
++
++    private static int findZipHeaderOffset(byte[] buf, int len) {
++        // Fast path 1: pure .zip / .love at offset 0
++        if (len >= 4 && buf[0] == 'P' && buf[1] == 'K' && buf[2] == 3 && buf[3] == 4) {
++            return 0;
++        }
++        // Fast path 2: known Steam intravenous.exe offset 70656
++        final int known = 70656;
++        if (len >= known + 4 && buf[known] == 'P' && buf[known + 1] == 'K' && buf[known + 2] == 3 && buf[known + 3] == 4) {
++            return known;
++        }
++        // Fallback scan
++        for (int i = 0; i <= len - 4; i++) {
++            if (buf[i] == 'P' && buf[i + 1] == 'K' && buf[i + 2] == 3 && buf[i + 3] == 4) {
++                return i;
++            }
++        }
++        return -1;
++    }
++
++    @Override
++    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
++        if (requestCode == IV_PICK_FILE_REQUEST_CODE) {
++            if (resultCode != Activity.RESULT_OK || data == null || data.getData() == null) {
++                ivImportState = "cancelled";
++                ivImportMessage = "Selection cancelled.";
++                applyImmersiveFullscreen();
++                return;
++            }
++            final Uri uri = data.getData();
++            ivImportState = "copying";
++            ivImportProgress = 0.01f;
++            ivImportMessage = "Inspecting selected file...";
++            new Thread(new Runnable() {
++                @Override
++                public void run() {
++                    InputStream in = null;
++                    BufferedOutputStream out = null;
++                    File tmpFile = null;
++                    try {
++                        long totalSize = queryUriSize(uri);
++                        String outDirPath = ivTargetDir;
++                        if (outDirPath == null || outDirPath.length() == 0) {
++                            File[] dirs = getExternalFilesDirs(null);
++                            if (dirs != null && dirs.length > 0) {
++                                // Prefer removable SD card if mounted
++                                File chosen = dirs[0];
++                                for (int i = 1; i < dirs.length; i++) {
++                                    if (dirs[i] != null) {
++                                        chosen = dirs[i];
++                                        break;
++                                    }
++                                }
++                                outDirPath = chosen.getAbsolutePath();
++                            } else {
++                                outDirPath = getFilesDir().getAbsolutePath();
++                            }
++                        }
++                        File outDir = new File(outDirPath);
++                        if (!outDir.exists()) outDir.mkdirs();
++
++                        File finalFile = new File(outDir, "intravenous_payload.zip");
++                        tmpFile = new File(outDir, "intravenous_payload.zip.tmp");
++
++                        in = getContentResolver().openInputStream(uri);
++                        if (in == null) {
++                            throw new IOException("Could not open input stream for selected file.");
++                        }
++
++                        // Read initial probe buffer (up to 512 KB, plenty for offset 70656)
++                        int probeCap = 512 * 1024;
++                        byte[] probe = new byte[probeCap];
++                        int probeLen = 0;
++                        while (probeLen < probeCap) {
++                            int n = in.read(probe, probeLen, probeCap - probeLen);
++                            if (n <= 0) break;
++                            probeLen += n;
++                        }
++
++                        int zipOffset = findZipHeaderOffset(probe, probeLen);
++                        if (zipOffset < 0) {
++                            throw new IOException("Not a valid intravenous.exe or ZIP archive (PK header not found).");
++                        }
++
++                        ivImportMessage = "Extracting ZIP payload (offset " + zipOffset + ")...";
++                        out = new BufferedOutputStream(new FileOutputStream(tmpFile, false), 1024 * 1024);
++
++                        long written = 0;
++                        int firstWrite = probeLen - zipOffset;
++                        if (firstWrite > 0) {
++                            out.write(probe, zipOffset, firstWrite);
++                            written += firstWrite;
++                        }
++
++                        byte[] buf = new byte[512 * 1024];
++                        long expected = (totalSize > zipOffset) ? (totalSize - zipOffset) : -1;
++                        int n;
++                        while ((n = in.read(buf)) != -1) {
++                            out.write(buf, 0, n);
++                            written += n;
++                            if (expected > 0) {
++                                float p = (float) written / (float) expected;
++                                if (p > 0.99f) p = 0.99f;
++                                ivImportProgress = p;
++                                ivImportMessage = String.format("Copying to storage: %.0f MB / %.0f MB",
++                                    written / 1048576.0, expected / 1048576.0);
++                            } else {
++                                ivImportMessage = String.format("Copying to storage: %.0f MB...", written / 1048576.0);
++                            }
++                        }
++                        out.flush();
++                        out.close();
++                        out = null;
++                        in.close();
++                        in = null;
++
++                        if (finalFile.exists()) {
++                            finalFile.delete();
++                        }
++                        if (!tmpFile.renameTo(finalFile)) {
++                            throw new IOException("Failed to finalize " + finalFile.getAbsolutePath());
++                        }
++                        tmpFile = null;
++
++                        setIvSavedPayloadPath(finalFile.getAbsolutePath());
++                        ivImportResultPath = finalFile.getAbsolutePath();
++                        ivImportProgress = 1.0f;
++                        ivImportMessage = "Ready! Saved to " + finalFile.getAbsolutePath();
++                        ivImportState = "done";
++                    } catch (Exception e) {
++                        Log.e("GameActivity", "Import error", e);
++                        ivImportState = "error";
++                        ivImportMessage = "Import failed: " + e.getMessage();
++                    } finally {
++                        try { if (in != null) in.close(); } catch (Exception ignored) {}
++                        try { if (out != null) out.close(); } catch (Exception ignored) {}
++                        if (tmpFile != null && tmpFile.exists()) {
++                            tmpFile.delete();
++                        }
++                        applyImmersiveFullscreen();
++                    }
++                }
++            }).start();
++            return;
++        }
++        super.onActivityResult(requestCode, resultCode, data);
++    }
++
+     @Keep
+     public static String getGamePath() {
+         GameActivity self = (GameActivity) mSingleton; // use SDL provided one

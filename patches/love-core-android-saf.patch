@@ -1,0 +1,204 @@
+diff --git a/src/common/android.cpp b/src/common/android.cpp
+index 9de92d243..45a78551f 100644
+--- a/src/common/android.cpp
++++ b/src/common/android.cpp
+@@ -823,6 +823,93 @@ const char *getCRequirePath()
+ 	return path;
+ }
+ 
++static std::string callStringMethod(const char *methodName)
++{
++	JNIEnv *env = (JNIEnv*) SDL_AndroidGetJNIEnv();
++	jobject activity = (jobject) SDL_AndroidGetActivity();
++	jclass clazz(env->GetObjectClass(activity));
++	jmethodID mid = env->GetMethodID(clazz, methodName, "()Ljava/lang/String;");
++	std::string result;
++	if (mid)
++	{
++		jstring jstr = (jstring) env->CallObjectMethod(activity, mid);
++		if (jstr)
++		{
++			const char *utf = env->GetStringUTFChars(jstr, nullptr);
++			if (utf)
++			{
++				result = utf;
++				env->ReleaseStringUTFChars(jstr, utf);
++			}
++			env->DeleteLocalRef(jstr);
++		}
++	}
++	else
++	{
++		env->ExceptionClear();
++	}
++	env->DeleteLocalRef(activity);
++	env->DeleteLocalRef(clazz);
++	return result;
++}
++
++std::string getIvStorageDirs()
++{
++	return callStringMethod("getIvStorageDirs");
++}
++
++std::string getIvSavedPayloadPath()
++{
++	return callStringMethod("getIvSavedPayloadPath");
++}
++
++void setIvSavedPayloadPath(const std::string &path)
++{
++	JNIEnv *env = (JNIEnv*) SDL_AndroidGetJNIEnv();
++	jobject activity = (jobject) SDL_AndroidGetActivity();
++	jclass clazz(env->GetObjectClass(activity));
++	jmethodID mid = env->GetMethodID(clazz, "setIvSavedPayloadPath", "(Ljava/lang/String;)V");
++	if (mid)
++	{
++		jstring jpath = env->NewStringUTF(path.c_str());
++		env->CallVoidMethod(activity, mid, jpath);
++		env->DeleteLocalRef(jpath);
++	}
++	else
++	{
++		env->ExceptionClear();
++	}
++	env->DeleteLocalRef(activity);
++	env->DeleteLocalRef(clazz);
++}
++
++bool openIvFilePicker(const std::string &targetDir)
++{
++	JNIEnv *env = (JNIEnv*) SDL_AndroidGetJNIEnv();
++	jobject activity = (jobject) SDL_AndroidGetActivity();
++	jclass clazz(env->GetObjectClass(activity));
++	jmethodID mid = env->GetMethodID(clazz, "openIvFilePicker", "(Ljava/lang/String;)Z");
++	bool ok = false;
++	if (mid)
++	{
++		jstring jdir = env->NewStringUTF(targetDir.c_str());
++		ok = env->CallBooleanMethod(activity, mid, jdir) != JNI_FALSE;
++		env->DeleteLocalRef(jdir);
++	}
++	else
++	{
++		env->ExceptionClear();
++	}
++	env->DeleteLocalRef(activity);
++	env->DeleteLocalRef(clazz);
++	return ok;
++}
++
++std::string getIvImportStatus()
++{
++	return callStringMethod("getIvImportStatus");
++}
++
+ } // android
+ } // love
+ 
+diff --git a/src/common/android.h b/src/common/android.h
+index 543a94a9e..0cd3716fa 100644
+--- a/src/common/android.h
++++ b/src/common/android.h
+@@ -103,6 +103,13 @@ bool checkFusedGame(void **physfsIO_Out);
+ 
+ const char *getCRequirePath();
+ 
++// Intravenous Android external storage & SAF picker helpers
++std::string getIvStorageDirs();
++std::string getIvSavedPayloadPath();
++void setIvSavedPayloadPath(const std::string &path);
++bool openIvFilePicker(const std::string &targetDir);
++std::string getIvImportStatus();
++
+ } // android
+ } // love
+ 
+diff --git a/src/modules/filesystem/wrap_Filesystem.cpp b/src/modules/filesystem/wrap_Filesystem.cpp
+index a99f60c99..15e49806f 100644
+--- a/src/modules/filesystem/wrap_Filesystem.cpp
++++ b/src/modules/filesystem/wrap_Filesystem.cpp
+@@ -949,6 +949,70 @@ int w_getSize(lua_State *L)
+ 	return 1;
+ }
+ 
++int w_ivMountExternal(lua_State *L)
++{
++	const char *absPath = luaL_checkstring(L, 1);
++	const char *mountpoint = luaL_checkstring(L, 2);
++	bool append = luax_optboolean(L, 3, false);
++
++	instance()->allowMountingForPath(absPath);
++	luax_pushboolean(L, instance()->mount(absPath, mountpoint, append));
++	return 1;
++}
++
++int w_ivGetStorageDirs(lua_State *L)
++{
++#ifdef LOVE_ANDROID
++	std::string res = love::android::getIvStorageDirs();
++	lua_pushlstring(L, res.c_str(), res.size());
++#else
++	lua_pushstring(L, "");
++#endif
++	return 1;
++}
++
++int w_ivGetSavedPayloadPath(lua_State *L)
++{
++#ifdef LOVE_ANDROID
++	std::string res = love::android::getIvSavedPayloadPath();
++	lua_pushlstring(L, res.c_str(), res.size());
++#else
++	lua_pushstring(L, "");
++#endif
++	return 1;
++}
++
++int w_ivSetSavedPayloadPath(lua_State *L)
++{
++#ifdef LOVE_ANDROID
++	const char *path = luaL_optstring(L, 1, "");
++	love::android::setIvSavedPayloadPath(path);
++#endif
++	return 0;
++}
++
++int w_ivPickGameFile(lua_State *L)
++{
++#ifdef LOVE_ANDROID
++	const char *targetDir = luaL_optstring(L, 1, "");
++	luax_pushboolean(L, love::android::openIvFilePicker(targetDir));
++#else
++	luax_pushboolean(L, false);
++#endif
++	return 1;
++}
++
++int w_ivGetImportStatus(lua_State *L)
++{
++#ifdef LOVE_ANDROID
++	std::string res = love::android::getIvImportStatus();
++	lua_pushlstring(L, res.c_str(), res.size());
++#else
++	lua_pushstring(L, "idle|0||");
++#endif
++	return 1;
++}
++
+ // List of functions to wrap.
+ static const luaL_Reg functions[] =
+ {
+@@ -956,6 +1020,12 @@ static const luaL_Reg functions[] =
+ 	{ "setFused", w_setFused },
+ 	{ "isFused", w_isFused },
+ 	{ "_setAndroidSaveExternal", w_setAndroidSaveExternal },
++	{ "_ivMountExternal", w_ivMountExternal },
++	{ "_ivGetStorageDirs", w_ivGetStorageDirs },
++	{ "_ivGetSavedPayloadPath", w_ivGetSavedPayloadPath },
++	{ "_ivSetSavedPayloadPath", w_ivSetSavedPayloadPath },
++	{ "_ivPickGameFile", w_ivPickGameFile },
++	{ "_ivGetImportStatus", w_ivGetImportStatus },
+ 	{ "setIdentity", w_setIdentity },
+ 	{ "getIdentity", w_getIdentity },
+ 	{ "setSource", w_setSource },
