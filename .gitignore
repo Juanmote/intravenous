@@ -16,6 +16,7 @@ intravenous.exe
 *.ogg
 *.wav
 *.png
+!patches/embed-res/**/*.png
 *.jpg
 *.ttf
 *.otf
