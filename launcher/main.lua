@@ -208,16 +208,18 @@ local function do_experimental_launch()
             love.graphics.origin()
             love.graphics.setShader()
             love.graphics.setCanvas()
+            love.graphics.setScissor()
+            love.graphics.setBlendMode("alpha")
             if last_err_banner then
-                love.graphics.setColor(0.8, 0.1, 0.1, 0.85)
-                love.graphics.rectangle("fill", 8, 8, love.graphics.getWidth() - 16, 48)
+                love.graphics.setColor(0.8, 0.1, 0.1, 0.90)
+                love.graphics.rectangle("fill", 8, 8, love.graphics.getWidth() - 16, 60)
                 love.graphics.setColor(1, 1, 1, 1)
                 love.graphics.printf(last_err_banner, 14, 14, love.graphics.getWidth() - 28, "left")
             else
-                love.graphics.setColor(0, 0, 0, 0.45)
-                love.graphics.rectangle("fill", 6, 6, 170, 20)
-                love.graphics.setColor(0.3, 1, 0.6, 0.9)
-                love.graphics.print(string.format("IV-AND F:%d %dx%d", dbg_frames, love.graphics.getWidth(), love.graphics.getHeight()), 10, 9)
+                love.graphics.setColor(0, 0, 0, 0.60)
+                love.graphics.rectangle("fill", 6, 6, 220, 22)
+                love.graphics.setColor(0.3, 1, 0.6, 1)
+                love.graphics.print(string.format("IV-AND v0.0.2 F:%d %dx%d", dbg_frames, love.graphics.getWidth(), love.graphics.getHeight()), 10, 10)
             end
             love.graphics.pop()
         end
@@ -361,7 +363,7 @@ function love.draw()
 
     -- Header
     love.graphics.setColor(0.25, 0.90, 0.65)
-    love.graphics.print("INTRAVENOUS — ANDROID LAUNCHER (v0.0.1)", pad, y)
+    love.graphics.print("INTRAVENOUS — ANDROID LAUNCHER (v0.0.2)", pad, y)
     y = y + 22
 
     local rt = state.runtime
