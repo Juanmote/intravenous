@@ -95,7 +95,11 @@ local function build_menu_items()
         table.insert(items, { id = "scan_mount", label = "Scan & Mount intravenous.exe", primary = not exe_mounter.mounted })
     end
     table.insert(items, { id = "storage", label = "Storage: " .. stor.label })
-    table.insert(items, { id = "aimassist", label = "Aim Assist (L3+R3 in-game): " .. aim_assist.get_label() })
+    if love.filesystem._ivExportSaves then
+        table.insert(items, { id = "export_saves", label = "Export Saves (Backup .zip)" })
+        table.insert(items, { id = "import_saves", label = "Import Saves (Restore .zip)" })
+    end
+    table.insert(items, { id = "aimassist", label = "Aim Assist (also in Game Options): " .. aim_assist.get_localized_label() })
     table.insert(items, { id = "touch", label = "Touch Controls: " .. touch_controls.mode:upper() .. (touch_controls.physical_gamepad_connected and " (Gamepad)" or "") })
     table.insert(items, { id = "autolaunch", label = "Direct Launch (Skip Menu): " .. (state.auto_launch and "ON" or "OFF") })
     table.insert(items, { id = "debughud", label = "Debug FPS/Res HUD: " .. (state.debug_hud and "ON" or "OFF") })
@@ -257,6 +261,9 @@ local function do_launch_game()
             love.load(_G.arg)
         end
 
+        -- Inject native "Asistente de apuntado" option into Intravenous's Options -> Gamepad menu
+        pcall(aim_assist.install_menu_hook)
+
         -- Enforce native edge-to-edge fullscreen resolution across 16:9, 4:3, and 1:1
         android_compat.enforceFullscreenResolution()
 
@@ -411,7 +418,6 @@ local function do_launch_game()
                 android_compat.enforceFullscreenResolution()
                 touch_controls.layout(cw, ch)
             end
-            pcall(aim_assist.update, dt)
             if game_update then
                 local oku, erru = xpcall(function() game_update(dt) end, function(e) return debug.traceback(tostring(e), 2) end)
                 if not oku and not last_err_banner then
@@ -419,6 +425,7 @@ local function do_launch_game()
                     save_and_copy_error("UPDATE ERROR (copied to clipboard)", erru, req_trace)
                 end
             end
+            pcall(aim_assist.post_update, dt)
         end
 
         love.draw = function()
@@ -508,10 +515,22 @@ local function trigger_action(id)
         else
             state.status = "Only one storage volume detected: " .. get_selected_storage().path
         end
+    elseif id == "export_saves" then
+        if love.filesystem._ivExportSaves then
+            state.save_transfer_active = true
+            state.status = "Opening Android file picker to export saves..."
+            love.filesystem._ivExportSaves(love.filesystem.getSaveDirectory())
+        end
+    elseif id == "import_saves" then
+        if love.filesystem._ivImportSaves then
+            state.save_transfer_active = true
+            state.status = "Opening Android file picker to import saves..."
+            love.filesystem._ivImportSaves(love.filesystem.getSaveDirectory())
+        end
     elseif id == "aimassist" then
         aim_assist.cycle_mode(false)
         save_settings()
-        state.status = "Aim Assist: " .. aim_assist.get_label() .. " (also toggleable in-game with L3+R3)"
+        state.status = "Aim Assist: " .. aim_assist.get_localized_label() .. " (also in Game Options -> Gamepad / L3+R3)"
     elseif id == "touch" then
         touch_controls.cycle_mode()
         save_settings()
@@ -572,6 +591,19 @@ function love.joystickremoved()
 end
 
 function love.update(dt)
+    if state.save_transfer_active and love.filesystem._ivGetSaveTransferStatus then
+        local raw = love.filesystem._ivGetSaveTransferStatus() or "idle|"
+        local st, msg = raw:match("^([^|]*)|(.*)$")
+        if msg and msg ~= "" then
+            state.status = msg
+        end
+        if st == "done" or st == "error" or st == "cancelled" then
+            state.save_transfer_active = false
+            if st == "done" then
+                load_settings()
+            end
+        end
+    end
     if state.mode == "importing" then
         local st = exe_mounter.get_import_status()
         state.import_progress = st.progress or 0
@@ -692,7 +724,7 @@ function love.draw()
     -- Menu / Setup Screen
     local y = pad
     love.graphics.setColor(0.88, 0.22, 0.24)
-    love.graphics.print("INTRAVENOUS — ANDROID LAUNCHER (v0.2.0)", pad, y)
+    love.graphics.print("INTRAVENOUS — ANDROID LAUNCHER (v0.3.0)", pad, y)
     y = y + 22
 
     love.graphics.setColor(0.65, 0.72, 0.80)

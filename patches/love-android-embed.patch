@@ -1,5 +1,5 @@
 diff --git a/app/build.gradle b/app/build.gradle
-index 72bcd7a4..78e562bb 100644
+index 72bcd7a4..5735a69e 100644
 --- a/app/build.gradle
 +++ b/app/build.gradle
 @@ -24,6 +24,9 @@ android {
@@ -7,26 +7,28 @@ index 72bcd7a4..78e562bb 100644
          embed {
              dimension 'mode'
 +            applicationId 'com.juanmote.intravenous'
-+            versionCode 2
-+            versionName '0.2.0'
++            versionCode 3
++            versionName '0.3.0'
          }
          record {
              dimension 'recording'
 diff --git a/love/src/main/java/org/love2d/android/GameActivity.java b/love/src/main/java/org/love2d/android/GameActivity.java
-index b8607731..8d551d70 100644
+index b8607731..833f878a 100644
 --- a/love/src/main/java/org/love2d/android/GameActivity.java
 +++ b/love/src/main/java/org/love2d/android/GameActivity.java
-@@ -23,28 +23,39 @@ package org.love2d.android;
+@@ -23,28 +23,41 @@ package org.love2d.android;
  import org.libsdl.app.SDLActivity;
  
  import java.io.BufferedOutputStream;
 +import java.io.ByteArrayInputStream;
 +import java.io.ByteArrayOutputStream;
  import java.io.File;
++import java.io.FileInputStream;
  import java.io.FileNotFoundException;
  import java.io.FileOutputStream;
  import java.io.IOException;
  import java.io.InputStream;
++import java.io.OutputStream;
 +import java.io.SequenceInputStream;
  import java.util.ArrayList;
  import java.util.HashMap;
@@ -56,12 +58,14 @@ index b8607731..8d551d70 100644
  import android.util.Log;
  import android.util.DisplayMetrics;
  import android.view.*;
-@@ -61,17 +72,29 @@ public class GameActivity extends SDLActivity {
+@@ -61,17 +74,36 @@ public class GameActivity extends SDLActivity {
      protected final int[] recordAudioRequestDummy = new int[1];
      public static final int EXTERNAL_STORAGE_REQUEST_CODE = 2;
      public static final int RECORD_AUDIO_REQUEST_CODE = 3;
 -    private static boolean immersiveActive = false;
 +    public static final int IV_PICK_FILE_REQUEST_CODE = 7701;
++    public static final int IV_EXPORT_SAVES_REQUEST_CODE = 7702;
++    public static final int IV_IMPORT_SAVES_REQUEST_CODE = 7703;
 +    public static final String ACTION_OPEN_LAUNCHER = "com.juanmote.intravenous.OPEN_LAUNCHER";
 +    private static boolean immersiveActive = true;
      private static boolean needToCopyGameInArchive = false;
@@ -82,13 +86,18 @@ index b8607731..8d551d70 100644
 +    private volatile String ivTargetDir = "";
 +    private volatile boolean ivOpenLauncherRequested = false;
 +
++    // Intravenous Savegames Export/Import (SAF) state
++    private volatile String ivSaveTransferState = "idle";
++    private volatile String ivSaveTransferMessage = "";
++    private volatile String ivSaveDir = "";
++
      private static native void nativeSetDefaultStreamValues(int sampleRate, int framesPerBurst);
 +    private static native void nativePauseAudio();
 +    private static native void nativeResumeAudio();
  
      @Override
      protected String[] getLibraries() {
-@@ -124,14 +147,18 @@ public class GameActivity extends SDLActivity {
+@@ -124,14 +156,18 @@ public class GameActivity extends SDLActivity {
          nativeSetDefaultStreamValues(getAudioFreq(), getAudioSMP());
  
          if (android.os.Build.VERSION.SDK_INT >= 28) {
@@ -109,7 +118,7 @@ index b8607731..8d551d70 100644
          if (!embed) {
              handleIntent(intent);
              resetNative();
-@@ -140,7 +167,10 @@ public class GameActivity extends SDLActivity {
+@@ -140,7 +176,10 @@ public class GameActivity extends SDLActivity {
      }
  
      protected void handleIntent(Intent intent) {
@@ -121,7 +130,7 @@ index b8607731..8d551d70 100644
  
          if (!embed && game != null) {
              String scheme = game.getScheme();
-@@ -266,12 +296,95 @@ public class GameActivity extends SDLActivity {
+@@ -266,12 +305,95 @@ public class GameActivity extends SDLActivity {
              Log.d("GameActivity", "Cancelling vibration");
              vibrator.cancel();
          }
@@ -217,7 +226,7 @@ index b8607731..8d551d70 100644
      }
  
      @Keep
-@@ -284,6 +397,9 @@ public class GameActivity extends SDLActivity {
+@@ -284,6 +406,9 @@ public class GameActivity extends SDLActivity {
          }
  
          immersiveActive = immersive_mode;
@@ -227,7 +236,7 @@ index b8607731..8d551d70 100644
      }
  
      @Keep
-@@ -291,6 +407,331 @@ public class GameActivity extends SDLActivity {
+@@ -291,6 +416,553 @@ public class GameActivity extends SDLActivity {
          return immersiveActive;
      }
  
@@ -553,7 +562,229 @@ index b8607731..8d551d70 100644
 +            }).start();
 +            return;
 +        }
++        if (requestCode == IV_EXPORT_SAVES_REQUEST_CODE) {
++            if (resultCode != Activity.RESULT_OK || data == null || data.getData() == null) {
++                ivSaveTransferState = "cancelled";
++                ivSaveTransferMessage = "Export cancelled.";
++                applyImmersiveFullscreen();
++                return;
++            }
++            final Uri uri = data.getData();
++            final String saveDirPath = ivSaveDir;
++            ivSaveTransferState = "working";
++            ivSaveTransferMessage = "Exporting saves...";
++            new Thread(new Runnable() {
++                @Override
++                public void run() {
++                    OutputStream os = null;
++                    ZipOutputStream zos = null;
++                    try {
++                        File root = new File(saveDirPath);
++                        if (!root.exists() || !root.isDirectory()) {
++                            throw new IOException("Save directory not found.");
++                        }
++                        os = getContentResolver().openOutputStream(uri);
++                        if (os == null) {
++                            throw new IOException("Could not open destination file.");
++                        }
++                        zos = new ZipOutputStream(new BufferedOutputStream(os));
++                        int[] count = new int[] { 0 };
++                        zipSaveDirRecursive(root, root, zos, count);
++                        zos.finish();
++                        zos.close();
++                        zos = null;
++                        os = null;
++                        ivSaveTransferState = "done";
++                        ivSaveTransferMessage = "Exported " + count[0] + " save files to backup .zip!";
++                    } catch (Exception e) {
++                        Log.e("GameActivity", "Export saves error", e);
++                        ivSaveTransferState = "error";
++                        ivSaveTransferMessage = "Export failed: " + e.getMessage();
++                    } finally {
++                        try { if (zos != null) zos.close(); } catch (Exception ignored) {}
++                        try { if (os != null) os.close(); } catch (Exception ignored) {}
++                        applyImmersiveFullscreen();
++                    }
++                }
++            }).start();
++            return;
++        }
++        if (requestCode == IV_IMPORT_SAVES_REQUEST_CODE) {
++            if (resultCode != Activity.RESULT_OK || data == null || data.getData() == null) {
++                ivSaveTransferState = "cancelled";
++                ivSaveTransferMessage = "Import cancelled.";
++                applyImmersiveFullscreen();
++                return;
++            }
++            final Uri uri = data.getData();
++            final String saveDirPath = ivSaveDir;
++            ivSaveTransferState = "working";
++            ivSaveTransferMessage = "Importing saves...";
++            new Thread(new Runnable() {
++                @Override
++                public void run() {
++                    InputStream is = null;
++                    ZipInputStream zis = null;
++                    try {
++                        File root = new File(saveDirPath);
++                        if (!root.exists()) root.mkdirs();
++                        String rootCanonical = root.getCanonicalPath() + File.separator;
++
++                        is = getContentResolver().openInputStream(uri);
++                        if (is == null) {
++                            throw new IOException("Could not open selected backup file.");
++                        }
++                        zis = new ZipInputStream(is);
++                        byte[] buf = new byte[64 * 1024];
++                        int count = 0;
++                        ZipEntry entry;
++                        while ((entry = zis.getNextEntry()) != null) {
++                            String name = entry.getName();
++                            if (name == null || name.length() == 0) {
++                                zis.closeEntry();
++                                continue;
++                            }
++                            if (isExcludedSaveEntry(name)) {
++                                zis.closeEntry();
++                                continue;
++                            }
++                            File outFile = new File(root, name);
++                            String outCanonical = outFile.getCanonicalPath();
++                            if (!outCanonical.startsWith(rootCanonical)) {
++                                zis.closeEntry();
++                                continue;
++                            }
++                            if (entry.isDirectory()) {
++                                outFile.mkdirs();
++                            } else {
++                                File parent = outFile.getParentFile();
++                                if (parent != null && !parent.exists()) parent.mkdirs();
++                                FileOutputStream fos = new FileOutputStream(outFile, false);
++                                try {
++                                    int n;
++                                    while ((n = zis.read(buf)) != -1) {
++                                        fos.write(buf, 0, n);
++                                    }
++                                } finally {
++                                    fos.close();
++                                }
++                                count++;
++                            }
++                            zis.closeEntry();
++                        }
++                        zis.close();
++                        zis = null;
++                        is = null;
++                        if (count == 0) {
++                            throw new IOException("No save files found inside the selected .zip.");
++                        }
++                        ivSaveTransferState = "done";
++                        ivSaveTransferMessage = "Imported " + count + " save files successfully!";
++                    } catch (Exception e) {
++                        Log.e("GameActivity", "Import saves error", e);
++                        ivSaveTransferState = "error";
++                        ivSaveTransferMessage = "Import failed: " + e.getMessage();
++                    } finally {
++                        try { if (zis != null) zis.close(); } catch (Exception ignored) {}
++                        try { if (is != null) is.close(); } catch (Exception ignored) {}
++                        applyImmersiveFullscreen();
++                    }
++                }
++            }).start();
++            return;
++        }
 +        super.onActivityResult(requestCode, resultCode, data);
++    }
++
++    private static boolean isExcludedSaveEntry(String relPath) {
++        String lower = relPath.toLowerCase();
++        return lower.equals("intravenous_payload.zip")
++            || lower.equals("intravenous_payload.zip.tmp")
++            || lower.equals("intravenous.exe")
++            || lower.equals("intravenous.love")
++            || lower.equals("launch_error.txt")
++            || lower.endsWith(".tmp");
++    }
++
++    private static void zipSaveDirRecursive(File root, File cur, ZipOutputStream zos, int[] count) throws IOException {
++        File[] children = cur.listFiles();
++        if (children == null) return;
++        byte[] buf = new byte[64 * 1024];
++        String rootPath = root.getAbsolutePath();
++        for (File f : children) {
++            String abs = f.getAbsolutePath();
++            String rel = abs.startsWith(rootPath) ? abs.substring(rootPath.length()) : f.getName();
++            while (rel.startsWith("/") || rel.startsWith("\\")) rel = rel.substring(1);
++            rel = rel.replace('\\', '/');
++            if (isExcludedSaveEntry(rel)) continue;
++            if (f.isDirectory()) {
++                zipSaveDirRecursive(root, f, zos, count);
++            } else if (f.isFile()) {
++                ZipEntry ze = new ZipEntry(rel);
++                zos.putNextEntry(ze);
++                FileInputStream fis = new FileInputStream(f);
++                try {
++                    int n;
++                    while ((n = fis.read(buf)) != -1) {
++                        zos.write(buf, 0, n);
++                    }
++                } finally {
++                    fis.close();
++                }
++                zos.closeEntry();
++                count[0]++;
++            }
++        }
++    }
++
++    @Keep
++    public boolean openIvExportSaves(final String saveDir) {
++        ivSaveDir = (saveDir != null && saveDir.length() > 0) ? saveDir : getFilesDir().getAbsolutePath();
++        ivSaveTransferState = "picking";
++        ivSaveTransferMessage = "Choose where to save backup .zip...";
++        runOnUiThread(new Runnable() {
++            @Override
++            public void run() {
++                try {
++                    Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
++                    intent.addCategory(Intent.CATEGORY_OPENABLE);
++                    intent.setType("application/zip");
++                    intent.putExtra(Intent.EXTRA_TITLE, "intravenous_saves_backup.zip");
++                    startActivityForResult(intent, IV_EXPORT_SAVES_REQUEST_CODE);
++                } catch (Exception e) {
++                    ivSaveTransferState = "error";
++                    ivSaveTransferMessage = "Cannot open save picker: " + e.getMessage();
++                }
++            }
++        });
++        return true;
++    }
++
++    @Keep
++    public boolean openIvImportSaves(final String saveDir) {
++        ivSaveDir = (saveDir != null && saveDir.length() > 0) ? saveDir : getFilesDir().getAbsolutePath();
++        ivSaveTransferState = "picking";
++        ivSaveTransferMessage = "Select a saves backup .zip to restore...";
++        runOnUiThread(new Runnable() {
++            @Override
++            public void run() {
++                try {
++                    Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
++                    intent.addCategory(Intent.CATEGORY_OPENABLE);
++                    intent.setType("*/*");
++                    startActivityForResult(intent, IV_IMPORT_SAVES_REQUEST_CODE);
++                } catch (Exception e) {
++                    ivSaveTransferState = "error";
++                    ivSaveTransferMessage = "Cannot open file picker: " + e.getMessage();
++                }
++            }
++        });
++        return true;
++    }
++
++    @Keep
++    public String getIvSaveTransferStatus() {
++        return ivSaveTransferState + "|" + ivSaveTransferMessage;
 +    }
 +
      @Keep

@@ -1,5 +1,5 @@
 diff --git a/src/common/android.cpp b/src/common/android.cpp
-index 9de92d243..e7c0f65f1 100644
+index 9de92d243..beb50150e 100644
 --- a/src/common/android.cpp
 +++ b/src/common/android.cpp
 @@ -36,6 +36,8 @@
@@ -11,7 +11,7 @@ index 9de92d243..e7c0f65f1 100644
  
  namespace love
  {
-@@ -823,7 +825,138 @@ const char *getCRequirePath()
+@@ -823,7 +825,175 @@ const char *getCRequirePath()
  	return path;
  }
  
@@ -132,6 +132,43 @@ index 9de92d243..e7c0f65f1 100644
 +	env->DeleteLocalRef(clazz);
 +}
 +
++static bool callStringBoolMethod(const char *methodName, const std::string &arg)
++{
++	JNIEnv *env = (JNIEnv*) SDL_AndroidGetJNIEnv();
++	jobject activity = (jobject) SDL_AndroidGetActivity();
++	jclass clazz(env->GetObjectClass(activity));
++	jmethodID mid = env->GetMethodID(clazz, methodName, "(Ljava/lang/String;)Z");
++	bool ok = false;
++	if (mid)
++	{
++		jstring jarg = env->NewStringUTF(arg.c_str());
++		ok = env->CallBooleanMethod(activity, mid, jarg) != JNI_FALSE;
++		env->DeleteLocalRef(jarg);
++	}
++	else
++	{
++		env->ExceptionClear();
++	}
++	env->DeleteLocalRef(activity);
++	env->DeleteLocalRef(clazz);
++	return ok;
++}
++
++bool openIvExportSaves(const std::string &saveDir)
++{
++	return callStringBoolMethod("openIvExportSaves", saveDir);
++}
++
++bool openIvImportSaves(const std::string &saveDir)
++{
++	return callStringBoolMethod("openIvImportSaves", saveDir);
++}
++
++std::string getIvSaveTransferStatus()
++{
++	return callStringMethod("getIvSaveTransferStatus");
++}
++
  } // android
  } // love
  
@@ -151,10 +188,10 @@ index 9de92d243..e7c0f65f1 100644
 +
  #endif // LOVE_ANDROID
 diff --git a/src/common/android.h b/src/common/android.h
-index 543a94a9e..788080d42 100644
+index 543a94a9e..e856b2726 100644
 --- a/src/common/android.h
 +++ b/src/common/android.h
-@@ -103,6 +103,15 @@ bool checkFusedGame(void **physfsIO_Out);
+@@ -103,6 +103,18 @@ bool checkFusedGame(void **physfsIO_Out);
  
  const char *getCRequirePath();
  
@@ -166,6 +203,9 @@ index 543a94a9e..788080d42 100644
 +std::string getIvImportStatus();
 +bool shouldIvOpenLauncher();
 +void forceIvExit();
++bool openIvExportSaves(const std::string &saveDir);
++bool openIvImportSaves(const std::string &saveDir);
++std::string getIvSaveTransferStatus();
 +
  } // android
  } // love
@@ -210,10 +250,10 @@ index 3f8193f2c..d662789a9 100644
  		alcMakeContextCurrent(context);
  }
 diff --git a/src/modules/filesystem/wrap_Filesystem.cpp b/src/modules/filesystem/wrap_Filesystem.cpp
-index a99f60c99..468c7ed61 100644
+index a99f60c99..c114c29dc 100644
 --- a/src/modules/filesystem/wrap_Filesystem.cpp
 +++ b/src/modules/filesystem/wrap_Filesystem.cpp
-@@ -949,6 +949,88 @@ int w_getSize(lua_State *L)
+@@ -949,6 +949,121 @@ int w_getSize(lua_State *L)
  	return 1;
  }
  
@@ -299,10 +339,43 @@ index a99f60c99..468c7ed61 100644
 +	return 0;
 +}
 +
++int w_ivExportSaves(lua_State *L)
++{
++#ifdef LOVE_ANDROID
++	const char *saveDir = luaL_optstring(L, 1, "");
++	luax_pushboolean(L, love::android::openIvExportSaves(saveDir));
++#else
++	luax_pushboolean(L, false);
++#endif
++	return 1;
++}
++
++int w_ivImportSaves(lua_State *L)
++{
++#ifdef LOVE_ANDROID
++	const char *saveDir = luaL_optstring(L, 1, "");
++	luax_pushboolean(L, love::android::openIvImportSaves(saveDir));
++#else
++	luax_pushboolean(L, false);
++#endif
++	return 1;
++}
++
++int w_ivGetSaveTransferStatus(lua_State *L)
++{
++#ifdef LOVE_ANDROID
++	std::string res = love::android::getIvSaveTransferStatus();
++	lua_pushlstring(L, res.c_str(), res.size());
++#else
++	lua_pushstring(L, "idle|");
++#endif
++	return 1;
++}
++
  // List of functions to wrap.
  static const luaL_Reg functions[] =
  {
-@@ -956,6 +1038,14 @@ static const luaL_Reg functions[] =
+@@ -956,6 +1071,17 @@ static const luaL_Reg functions[] =
  	{ "setFused", w_setFused },
  	{ "isFused", w_isFused },
  	{ "_setAndroidSaveExternal", w_setAndroidSaveExternal },
@@ -314,6 +387,9 @@ index a99f60c99..468c7ed61 100644
 +	{ "_ivGetImportStatus", w_ivGetImportStatus },
 +	{ "_ivShouldOpenLauncher", w_ivShouldOpenLauncher },
 +	{ "_ivForceExit", w_ivForceExit },
++	{ "_ivExportSaves", w_ivExportSaves },
++	{ "_ivImportSaves", w_ivImportSaves },
++	{ "_ivGetSaveTransferStatus", w_ivGetSaveTransferStatus },
  	{ "setIdentity", w_setIdentity },
  	{ "getIdentity", w_getIdentity },
  	{ "setSource", w_setSource },
