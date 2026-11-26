@@ -99,6 +99,9 @@ local function build_menu_items()
         table.insert(items, { id = "export_saves", label = "Export Saves (Backup .zip)" })
         table.insert(items, { id = "import_saves", label = "Import Saves (Restore .zip)" })
     end
+    if love.filesystem._ivImportMod then
+        table.insert(items, { id = "import_mod", label = "Import Local Mod (.zip)" })
+    end
     table.insert(items, { id = "aimassist", label = "Aim Assist (also in Game Options): " .. aim_assist.get_localized_label() })
     table.insert(items, { id = "touch", label = "Touch Controls: " .. touch_controls.mode:upper() .. (touch_controls.physical_gamepad_connected and " (Gamepad)" or "") })
     table.insert(items, { id = "autolaunch", label = "Direct Launch (Skip Menu): " .. (state.auto_launch and "ON" or "OFF") })
@@ -107,6 +110,7 @@ local function build_menu_items()
     if state.show_diag then
         table.insert(items, { id = "copy_log", label = "Copy Diagnostic Log" })
     end
+    table.insert(items, { id = "exit", label = "Exit / Salir" })
     return items
 end
 
@@ -151,6 +155,51 @@ local function save_and_copy_error(tag, tb, extra_trace)
     end
 end
 
+local orig_setColor_01 = love.graphics and love.graphics.setColor or nil
+
+local function draw_boot_progress(pct, msg)
+    if not love.graphics or not love.graphics.isActive or not love.graphics.isActive() then
+        return
+    end
+    pcall(function()
+        local setCol = orig_setColor_01 or love.graphics.setColor
+        local w, h = love.graphics.getDimensions()
+        if w <= 0 or h <= 0 then return end
+        local p = math.max(0.02, math.min(1.0, tonumber(pct) or 0))
+
+        love.graphics.push("all")
+        love.graphics.origin()
+        love.graphics.setShader()
+        love.graphics.setCanvas()
+        love.graphics.setScissor()
+        love.graphics.setBlendMode("alpha")
+        love.graphics.clear(0.05, 0.06, 0.08, 1)
+
+        local cy = h * 0.45
+        setCol(0.88, 0.22, 0.24, 1)
+        love.graphics.printf("INTRAVENOUS", 0, cy - 38, w, "center")
+
+        local bw = math.min(420, w * 0.68)
+        local bh = 12
+        local bx = (w - bw) * 0.5
+        local by = cy + 6
+
+        setCol(0.14, 0.17, 0.22, 1)
+        love.graphics.rectangle("fill", bx, by, bw, bh, 5, 5)
+        setCol(0.88, 0.22, 0.24, 1)
+        love.graphics.rectangle("fill", bx, by, bw * p, bh, 5, 5)
+        setCol(0.35, 0.42, 0.50, 0.7)
+        love.graphics.setLineWidth(1.2)
+        love.graphics.rectangle("line", bx, by, bw, bh, 5, 5)
+
+        setCol(0.76, 0.82, 0.88, 1)
+        love.graphics.printf(string.format("%s  (%d%%)", tostring(msg or "Cargando..."), math.floor(p * 100)),
+            0, by + 22, w, "center")
+        love.graphics.pop()
+        love.graphics.present()
+    end)
+end
+
 local function do_launch_game()
     if state.launched then return end
     if not exe_mounter.mounted then
@@ -158,6 +207,9 @@ local function do_launch_game()
         state.mode = "menu"
         return
     end
+
+    orig_setColor_01 = orig_setColor_01 or (love.graphics and love.graphics.setColor)
+    draw_boot_progress(0.08, "Inicializando entorno...")
 
     if state.steam_stub_enabled then
         steam_stub.install({ force_preload = false })
@@ -172,16 +224,27 @@ local function do_launch_game()
         saved_loaded[k] = v
     end
 
+    draw_boot_progress(0.14, "Montando archivos del juego...")
     if not exe_mounter.remount_at_root() then
         state.status = "[ERR] Failed to mount archive at root"
         state.mode = "menu"
         return
     end
 
+    local boot_active = true
+    local boot_req_count = 0
+    local boot_shader_count = 0
     local req_trace = {}
     local orig_require = _G.require
     _G.require = function(modname)
         table.insert(req_trace, "-> require('" .. tostring(modname) .. "')")
+        if boot_active then
+            boot_req_count = boot_req_count + 1
+            if boot_req_count % 22 == 0 then
+                local pct = 0.16 + math.min(0.46, (boot_req_count / 380) * 0.46)
+                draw_boot_progress(pct, "Cargando modulos...")
+            end
+        end
         local ok_r, res = xpcall(function()
             return orig_require(modname)
         end, function(e)
@@ -192,6 +255,21 @@ local function do_launch_game()
             error(res, 0)
         end
         return res
+    end
+
+    local orig_newShader = love.graphics and love.graphics.newShader
+    if orig_newShader then
+        love.graphics.newShader = function(...)
+            local sh = orig_newShader(...)
+            if boot_active then
+                boot_shader_count = boot_shader_count + 1
+                if boot_shader_count % 4 == 0 or boot_shader_count == 1 then
+                    local pct = 0.62 + math.min(0.32, (boot_shader_count / 49) * 0.32)
+                    draw_boot_progress(pct, string.format("Compilando shaders (%d/49)...", math.min(49, boot_shader_count)))
+                end
+            end
+            return sh
+        end
     end
 
     local orig_errorhandler = love.errorhandler or love.errhand
@@ -259,6 +337,12 @@ local function do_launch_game()
 
         if love.load then
             love.load(_G.arg)
+        end
+
+        draw_boot_progress(0.98, "Iniciando Intravenous...")
+        boot_active = false
+        if orig_newShader then
+            love.graphics.newShader = orig_newShader
         end
 
         -- Inject native "Asistente de apuntado" option into Intravenous's Options -> Gamepad menu
@@ -527,6 +611,17 @@ local function trigger_action(id)
             state.status = "Opening Android file picker to import saves..."
             love.filesystem._ivImportSaves(love.filesystem.getSaveDirectory())
         end
+    elseif id == "import_mod" then
+        if love.filesystem._ivImportMod then
+            state.save_transfer_active = true
+            state.status = "Opening Android file picker to install local mod..."
+            love.filesystem._ivImportMod(love.filesystem.getSaveDirectory())
+        end
+    elseif id == "exit" then
+        if love.filesystem and love.filesystem._ivForceExit then
+            pcall(love.filesystem._ivForceExit)
+        end
+        love.event.quit()
     elseif id == "aimassist" then
         aim_assist.cycle_mode(false)
         save_settings()
@@ -560,6 +655,7 @@ function love.load()
     if love.system.getOS() == "Android" and love.window and love.window.setFullscreen then
         pcall(love.window.setFullscreen, true, "desktop")
     end
+    orig_setColor_01 = orig_setColor_01 or (love.graphics and love.graphics.setColor)
     load_settings()
     state.runtime = bytecode_diag.get_runtime_info()
     touch_controls.refresh_gamepad_state()
@@ -567,7 +663,8 @@ function love.load()
 
     local open_launcher = love.filesystem._ivShouldOpenLauncher and love.filesystem._ivShouldOpenLauncher() or false
     if not open_launcher and state.auto_launch then
-        -- Fast path: single direct mount at root ("") and immediate launch (0s splash!)
+        draw_boot_progress(0.04, "Buscando datos del juego...")
+        -- Fast path: single direct mount at root ("") and immediate launch
         if refresh_scan_and_automount("") then
             do_launch_game()
             return
@@ -724,7 +821,7 @@ function love.draw()
     -- Menu / Setup Screen
     local y = pad
     love.graphics.setColor(0.88, 0.22, 0.24)
-    love.graphics.print("INTRAVENOUS — ANDROID LAUNCHER (v0.3.0)", pad, y)
+    love.graphics.print("INTRAVENOUS — ANDROID LAUNCHER (v0.4.0)", pad, y)
     y = y + 22
 
     love.graphics.setColor(0.65, 0.72, 0.80)

@@ -231,7 +231,6 @@ end
 
 local function is_gameplay_active(player)
     if not player then return false end
-    if player.inputEnabled == false then return false end
     local mm = _G.mainMenu
     if mm and (mm.active == true or mm.isOpen == true) then
         return false

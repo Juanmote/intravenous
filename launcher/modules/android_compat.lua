@@ -124,34 +124,90 @@ function M.install()
         end
     end
 
-    -- 3. Polyfill custom love.filesystem mod-directory helpers present in Intravenous's Steam love.dll
+    -- 3. Local Mods support + custom love.filesystem mod-directory helpers (Steam love.dll parity)
     if love.filesystem then
-        local custom_dirs = {}
-        if not love.filesystem.getCurrentDirectory then
-            love.filesystem.getCurrentDirectory = function()
-                local copy = {}
-                for i, v in ipairs(custom_dirs) do copy[i] = v end
-                return copy
+        pcall(love.filesystem.createDirectory, "mods")
+
+        if is_android then
+            local save_dir = love.filesystem.getSaveDirectory()
+            if save_dir and save_dir ~= "" then
+                love.filesystem.getWorkingDirectory = function()
+                    return save_dir
+                end
             end
         end
-        if not love.filesystem.setCurrentDirectory then
-            love.filesystem.setCurrentDirectory = function(dir)
-                if dir then
-                    table.insert(custom_dirs, dir)
+
+        local custom_dirs = {}
+        love.filesystem.getCurrentDirectory = function()
+            local copy = {}
+            for i, v in ipairs(custom_dirs) do copy[i] = v end
+            return copy
+        end
+        love.filesystem.setCurrentDirectory = function(dir)
+            if dir and dir ~= "" then
+                local clean = dir:gsub("/+$", "")
+                table.insert(custom_dirs, clean)
+                if love.filesystem._ivMountExternal then
+                    pcall(love.filesystem._ivMountExternal, clean, "", false)
+                end
+            end
+            return true
+        end
+        love.filesystem.clearCurrentDirectory = function(dir)
+            if not dir then
+                for _, d in ipairs(custom_dirs) do
+                    pcall(love.filesystem.unmount, d)
+                end
+                custom_dirs = {}
+            else
+                local clean = dir:gsub("/+$", "")
+                for i = #custom_dirs, 1, -1 do
+                    if custom_dirs[i] == clean or custom_dirs[i] == dir then
+                        pcall(love.filesystem.unmount, custom_dirs[i])
+                        table.remove(custom_dirs, i)
+                    end
+                end
+            end
+            return true
+        end
+    end
+
+    -- 3b. Android Haptics / Rumble fallback for LÖVE Joystick userdata (Odin 3, Retroid, phones)
+    if is_android and debug and debug.getregistry then
+        local reg = debug.getregistry()
+        local joy_mt = reg and reg["Joystick"]
+        if type(joy_mt) == "table" then
+            local orig_isVib = joy_mt.isVibrationSupported
+            local orig_setVib = joy_mt.setVibration
+
+            joy_mt.isVibrationSupported = function(self)
+                if orig_isVib then
+                    local ok, res = pcall(orig_isVib, self)
+                    if ok and res then return true end
                 end
                 return true
             end
-        end
-        if not love.filesystem.clearCurrentDirectory then
-            love.filesystem.clearCurrentDirectory = function(dir)
-                if not dir then
-                    custom_dirs = {}
-                else
-                    for i = #custom_dirs, 1, -1 do
-                        if custom_dirs[i] == dir then
-                            table.remove(custom_dirs, i)
-                        end
+
+            joy_mt.setVibration = function(self, left, right, duration)
+                if orig_setVib then
+                    local ok, res = pcall(orig_setVib, self, left, right, duration)
+                    if ok and res then return true end
+                end
+                local l = tonumber(left) or 0
+                local r = tonumber(right) or 0
+                local strength = math.max(l, r)
+                if strength <= 0.01 then
+                    if love.filesystem and love.filesystem._ivVibrate then
+                        pcall(love.filesystem._ivVibrate, 0, 0)
                     end
+                    return true
+                end
+                local dur = (type(duration) == "number" and duration > 0) and math.min(duration, 1.5) or 0.12
+                local amp = math.max(36, math.min(255, math.floor(strength * 255)))
+                if love.filesystem and love.filesystem._ivVibrate then
+                    pcall(love.filesystem._ivVibrate, dur, amp)
+                elseif love.system and love.system.vibrate then
+                    pcall(love.system.vibrate, dur)
                 end
                 return true
             end

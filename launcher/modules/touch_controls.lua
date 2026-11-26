@@ -33,8 +33,19 @@ local virtual_gamepad = {
     isGamepad = function() return true end,
     isVibrationSupported = function() return true end,
     setVibration = function(_, left, right, dur)
-        if love.system and love.system.vibrate and ((left or 0) > 0.1 or (right or 0) > 0.1) then
-            pcall(love.system.vibrate, math.min(0.15, dur or 0.04))
+        local strength = math.max(tonumber(left) or 0, tonumber(right) or 0)
+        if strength <= 0.01 then
+            if love.filesystem and love.filesystem._ivVibrate then
+                pcall(love.filesystem._ivVibrate, 0, 0)
+            end
+            return true
+        end
+        local d = (type(dur) == "number" and dur > 0) and math.min(dur, 1.0) or 0.08
+        local amp = math.max(36, math.min(255, math.floor(strength * 255)))
+        if love.filesystem and love.filesystem._ivVibrate then
+            pcall(love.filesystem._ivVibrate, d, amp)
+        elseif love.system and love.system.vibrate then
+            pcall(love.system.vibrate, d)
         end
         return true
     end,

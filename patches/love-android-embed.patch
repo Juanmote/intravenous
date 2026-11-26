@@ -1,5 +1,5 @@
 diff --git a/app/build.gradle b/app/build.gradle
-index 72bcd7a4..5735a69e 100644
+index 72bcd7a4..30c4a773 100644
 --- a/app/build.gradle
 +++ b/app/build.gradle
 @@ -24,6 +24,9 @@ android {
@@ -7,13 +7,13 @@ index 72bcd7a4..5735a69e 100644
          embed {
              dimension 'mode'
 +            applicationId 'com.juanmote.intravenous'
-+            versionCode 3
-+            versionName '0.3.0'
++            versionCode 4
++            versionName '0.4.0'
          }
          record {
              dimension 'recording'
 diff --git a/love/src/main/java/org/love2d/android/GameActivity.java b/love/src/main/java/org/love2d/android/GameActivity.java
-index b8607731..833f878a 100644
+index b8607731..76473c87 100644
 --- a/love/src/main/java/org/love2d/android/GameActivity.java
 +++ b/love/src/main/java/org/love2d/android/GameActivity.java
 @@ -23,28 +23,41 @@ package org.love2d.android;
@@ -58,7 +58,7 @@ index b8607731..833f878a 100644
  import android.util.Log;
  import android.util.DisplayMetrics;
  import android.view.*;
-@@ -61,17 +74,36 @@ public class GameActivity extends SDLActivity {
+@@ -61,17 +74,37 @@ public class GameActivity extends SDLActivity {
      protected final int[] recordAudioRequestDummy = new int[1];
      public static final int EXTERNAL_STORAGE_REQUEST_CODE = 2;
      public static final int RECORD_AUDIO_REQUEST_CODE = 3;
@@ -66,6 +66,7 @@ index b8607731..833f878a 100644
 +    public static final int IV_PICK_FILE_REQUEST_CODE = 7701;
 +    public static final int IV_EXPORT_SAVES_REQUEST_CODE = 7702;
 +    public static final int IV_IMPORT_SAVES_REQUEST_CODE = 7703;
++    public static final int IV_IMPORT_MOD_REQUEST_CODE = 7704;
 +    public static final String ACTION_OPEN_LAUNCHER = "com.juanmote.intravenous.OPEN_LAUNCHER";
 +    private static boolean immersiveActive = true;
      private static boolean needToCopyGameInArchive = false;
@@ -97,7 +98,7 @@ index b8607731..833f878a 100644
  
      @Override
      protected String[] getLibraries() {
-@@ -124,14 +156,18 @@ public class GameActivity extends SDLActivity {
+@@ -124,14 +157,18 @@ public class GameActivity extends SDLActivity {
          nativeSetDefaultStreamValues(getAudioFreq(), getAudioSMP());
  
          if (android.os.Build.VERSION.SDK_INT >= 28) {
@@ -118,7 +119,7 @@ index b8607731..833f878a 100644
          if (!embed) {
              handleIntent(intent);
              resetNative();
-@@ -140,7 +176,10 @@ public class GameActivity extends SDLActivity {
+@@ -140,7 +177,10 @@ public class GameActivity extends SDLActivity {
      }
  
      protected void handleIntent(Intent intent) {
@@ -130,7 +131,7 @@ index b8607731..833f878a 100644
  
          if (!embed && game != null) {
              String scheme = game.getScheme();
-@@ -266,12 +305,95 @@ public class GameActivity extends SDLActivity {
+@@ -266,12 +306,95 @@ public class GameActivity extends SDLActivity {
              Log.d("GameActivity", "Cancelling vibration");
              vibrator.cancel();
          }
@@ -226,7 +227,7 @@ index b8607731..833f878a 100644
      }
  
      @Keep
-@@ -284,6 +406,9 @@ public class GameActivity extends SDLActivity {
+@@ -284,6 +407,9 @@ public class GameActivity extends SDLActivity {
          }
  
          immersiveActive = immersive_mode;
@@ -236,7 +237,7 @@ index b8607731..833f878a 100644
      }
  
      @Keep
-@@ -291,6 +416,553 @@ public class GameActivity extends SDLActivity {
+@@ -291,6 +417,700 @@ public class GameActivity extends SDLActivity {
          return immersiveActive;
      }
  
@@ -693,6 +694,131 @@ index b8607731..833f878a 100644
 +            }).start();
 +            return;
 +        }
++        if (requestCode == IV_IMPORT_MOD_REQUEST_CODE) {
++            if (resultCode != Activity.RESULT_OK || data == null || data.getData() == null) {
++                ivSaveTransferState = "cancelled";
++                ivSaveTransferMessage = "Mod import cancelled.";
++                applyImmersiveFullscreen();
++                return;
++            }
++            final Uri uri = data.getData();
++            final String saveDirPath = ivSaveDir;
++            ivSaveTransferState = "working";
++            ivSaveTransferMessage = "Installing local mod...";
++            new Thread(new Runnable() {
++                @Override
++                public void run() {
++                    InputStream is = null;
++                    ZipInputStream zis = null;
++                    try {
++                        // Determine fallback mod folder name from URI display name
++                        String modName = "local_mod";
++                        Cursor cursor = null;
++                        try {
++                            cursor = getContentResolver().query(uri, new String[]{ OpenableColumns.DISPLAY_NAME }, null, null, null);
++                            if (cursor != null && cursor.moveToFirst()) {
++                                int idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
++                                if (idx >= 0 && !cursor.isNull(idx)) {
++                                    String dn = cursor.getString(idx);
++                                    if (dn != null && dn.length() > 0) {
++                                        if (dn.toLowerCase().endsWith(".zip")) dn = dn.substring(0, dn.length() - 4);
++                                        dn = dn.replaceAll("[^A-Za-z0-9._-]", "_");
++                                        if (dn.length() > 0) modName = dn;
++                                    }
++                                }
++                            }
++                        } catch (Exception ignored) {
++                        } finally {
++                            if (cursor != null) cursor.close();
++                        }
++
++                        File modsRoot = new File(saveDirPath, "mods");
++                        if (!modsRoot.exists()) modsRoot.mkdirs();
++
++                        // First pass: check if the zip already has a single top-level folder containing files/ or main.lua
++                        boolean hasRootFilesOrMain = false;
++                        is = getContentResolver().openInputStream(uri);
++                        if (is == null) throw new IOException("Could not open selected mod .zip.");
++                        zis = new ZipInputStream(is);
++                        ZipEntry probeEntry;
++                        while ((probeEntry = zis.getNextEntry()) != null) {
++                            String nm = probeEntry.getName().replace('\\', '/');
++                            if (nm.equals("files/") || nm.startsWith("files/") || nm.equals("main.lua")) {
++                                hasRootFilesOrMain = true;
++                                break;
++                            }
++                            zis.closeEntry();
++                        }
++                        zis.close();
++                        zis = null;
++                        is = null;
++
++                        File targetRoot = hasRootFilesOrMain ? new File(modsRoot, modName) : modsRoot;
++                        if (!targetRoot.exists()) targetRoot.mkdirs();
++                        String rootCanonical = targetRoot.getCanonicalPath() + File.separator;
++
++                        is = getContentResolver().openInputStream(uri);
++                        if (is == null) throw new IOException("Could not reopen selected mod .zip.");
++                        zis = new ZipInputStream(is);
++                        byte[] buf = new byte[64 * 1024];
++                        int count = 0;
++                        ZipEntry entry;
++                        while ((entry = zis.getNextEntry()) != null) {
++                            String name = entry.getName();
++                            if (name == null || name.length() == 0) {
++                                zis.closeEntry();
++                                continue;
++                            }
++                            name = name.replace('\\', '/');
++                            // If mod puts main.lua directly at root (without files/), place inside files/
++                            if (hasRootFilesOrMain && !name.startsWith("files/") && !name.equals("files")) {
++                                name = "files/" + name;
++                            }
++                            File outFile = new File(targetRoot, name);
++                            String outCanonical = outFile.getCanonicalPath();
++                            if (!outCanonical.startsWith(rootCanonical)) {
++                                zis.closeEntry();
++                                continue;
++                            }
++                            if (entry.isDirectory()) {
++                                outFile.mkdirs();
++                            } else {
++                                File parent = outFile.getParentFile();
++                                if (parent != null && !parent.exists()) parent.mkdirs();
++                                FileOutputStream fos = new FileOutputStream(outFile, false);
++                                try {
++                                    int n;
++                                    while ((n = zis.read(buf)) != -1) {
++                                        fos.write(buf, 0, n);
++                                    }
++                                } finally {
++                                    fos.close();
++                                }
++                                count++;
++                            }
++                            zis.closeEntry();
++                        }
++                        zis.close();
++                        zis = null;
++                        is = null;
++                        if (count == 0) {
++                            throw new IOException("No files found inside selected mod .zip.");
++                        }
++                        ivSaveTransferState = "done";
++                        ivSaveTransferMessage = "Installed local mod (" + count + " files) into mods/!";
++                    } catch (Exception e) {
++                        Log.e("GameActivity", "Import mod error", e);
++                        ivSaveTransferState = "error";
++                        ivSaveTransferMessage = "Mod import failed: " + e.getMessage();
++                    } finally {
++                        try { if (zis != null) zis.close(); } catch (Exception ignored) {}
++                        try { if (is != null) is.close(); } catch (Exception ignored) {}
++                        applyImmersiveFullscreen();
++                    }
++                }
++            }).start();
++            return;
++        }
 +        super.onActivityResult(requestCode, resultCode, data);
 +    }
 +
@@ -783,6 +909,28 @@ index b8607731..833f878a 100644
 +    }
 +
 +    @Keep
++    public boolean openIvImportMod(final String saveDir) {
++        ivSaveDir = (saveDir != null && saveDir.length() > 0) ? saveDir : getFilesDir().getAbsolutePath();
++        ivSaveTransferState = "picking";
++        ivSaveTransferMessage = "Select a local mod .zip to install...";
++        runOnUiThread(new Runnable() {
++            @Override
++            public void run() {
++                try {
++                    Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
++                    intent.addCategory(Intent.CATEGORY_OPENABLE);
++                    intent.setType("*/*");
++                    startActivityForResult(intent, IV_IMPORT_MOD_REQUEST_CODE);
++                } catch (Exception e) {
++                    ivSaveTransferState = "error";
++                    ivSaveTransferMessage = "Cannot open mod picker: " + e.getMessage();
++                }
++            }
++        });
++        return true;
++    }
++
++    @Keep
 +    public String getIvSaveTransferStatus() {
 +        return ivSaveTransferState + "|" + ivSaveTransferMessage;
 +    }
@@ -790,3 +938,36 @@ index b8607731..833f878a 100644
      @Keep
      public static String getGamePath() {
          GameActivity self = (GameActivity) mSingleton; // use SDL provided one
+@@ -317,9 +1137,29 @@ public class GameActivity extends SDLActivity {
+ 
+     @Keep
+     public static void vibrate(double seconds) {
+-        if (vibrator != null) {
+-            vibrator.vibrate((long) (seconds * 1000.));
+-        }
++        vibrateAmplitude(seconds, -1);
++    }
++
++    @Keep
++    public static void vibrateAmplitude(double seconds, int amplitude) {
++        if (vibrator == null) return;
++        try {
++            long ms = (long) (seconds * 1000.0);
++            if (ms <= 0 || amplitude == 0) {
++                vibrator.cancel();
++                return;
++            }
++            if (ms < 12) ms = 12;
++            if (ms > 1500) ms = 1500;
++            if (android.os.Build.VERSION.SDK_INT >= 26) {
++                int amp = (amplitude < 0)
++                    ? android.os.VibrationEffect.DEFAULT_AMPLITUDE
++                    : Math.max(1, Math.min(255, amplitude));
++                vibrator.vibrate(android.os.VibrationEffect.createOneShot(ms, amp));
++            } else {
++                vibrator.vibrate(ms);
++            }
++        } catch (Throwable ignored) {}
+     }
+ 
+     @Keep
