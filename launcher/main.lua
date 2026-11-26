@@ -542,11 +542,11 @@ local function do_launch_game()
                     love.graphics.printf(last_err_banner, 14, 14, love.graphics.getWidth() - 28, "left")
                 elseif show_dbg then
                     love.graphics.setColor(0, 0, 0, 155)
-                    love.graphics.rectangle("fill", 6, 6, 310, 22)
+                    love.graphics.rectangle("fill", 6, 6, 420, 22)
                     love.graphics.setColor(80, 255, 160, 255)
-                    love.graphics.print(string.format("FPS:%d %dx%d Touch:%s AA:%s",
+                    love.graphics.print(string.format("FPS:%d %dx%d Touch:%s %s",
                         love.timer.getFPS(), love.graphics.getWidth(), love.graphics.getHeight(),
-                        touch_controls.visible and "ON" or "OFF", aim_assist.get_label()), 10, 9)
+                        touch_controls.visible and "ON" or "OFF", aim_assist.get_debug_string()), 10, 9)
                 end
                 love.graphics.pop()
             end

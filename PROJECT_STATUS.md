@@ -1,10 +1,10 @@
 # Estado del Proyecto — Intravenous (Steam) para Android
 
-> **Versión actual:** `v0.4.0` (rama `main`, commit `e69fbc3`, `versionCode 4`)  
-> **APK de pruebas:** rama `test-builds/v0.4.0-test` → `intravenous-android-v0.4.0-debug.apk` (21 MB)  
+> **Versión actual:** `v0.4.1` (rama `main`, `versionCode 5`)  
+> **APK de pruebas:** rama `test-builds/v0.4.1-test` → `intravenous-android-v0.4.1-debug.apk` (21 MB)  
 > **Carpeta de Google Drive del juego (solo lectura/inspección temporal en `/tmp`, nunca en el repo):** `1Rb6eSdH5F5utHn_s59IdkhVtCvgTSBst`  
 > **Arquitectura:** Motor + Launcher independiente (`com.juanmote.intravenous`). Cero archivos con copyright del juego en el repositorio ni en el APK; el usuario aporta su propio `intravenous.exe` de Steam.  
-> **Regla de trabajo del usuario:** Cuando un chat empiece a ir muy cargado de contexto, avisar al usuario proactivamente, actualizar este `PROJECT_STATUS.md` con el resumen y proponer pasar a un chat nuevo para ahorrar tokens.
+> **Regla de trabajo del usuario (también guardada como regla global `context-management-handoff`):** Cuando un chat empiece a ir muy cargado de contexto, avisar al usuario proactivamente, actualizar este `PROJECT_STATUS.md` con el resumen y proponer pasar a un chat nuevo para ahorrar tokens.
 
 ---
 
@@ -34,7 +34,14 @@
 
 ## 2. Historial de versiones
 
-### `v0.4.0`
+### `v0.4.1`
+- **Aim Assist / Auto-Apuntado reescrito sobre el bytecode real de Intravenous:**
+  - Hook directo sobre `playerState:handleJoyCamera(dt)` para inyectar la asistencia **dentro** de `handleCamera(dt)` justo antes de `camera:mousePosition()`, `actor:setLookDelta()`, `actor:approachLookAngle()` y el disparo (evitando que `handleJoyCamera` sobreescribiera la retícula cada frame).
+  - Descubrimiento de enemigos combinando `player.losList` + `player.quadtree:query(...)` con verificación nativa de línea de visión real mediante `player:runGenericRaycast()` (cubre 360° en pantalla sin atravesar jamás paredes).
+  - Modo **`Auto-Apuntado`** siempre activo sobre enemigos visibles en LOS (sin exigir mantener LT ni mover el stick derecho; mover el stick derecho permite cambiar de objetivo fácilmente) y modo **`Suave`** con magnetismo progresivo.
+  - Diagnóstico compacto `AA:<modo> h= l= v= t=` visible en el `Debug FPS/Res HUD` opcional.
+
+### `v0.4.0` (verificado en dispositivo real salvo Aim Assist)
 - **Aim Assist corregido definitivamente:** eliminado el guard invertido `if player.inputEnabled == false` (en el bytecode de Intravenous `player.inputEnabled` es `false` durante la partida normal, lo que impedía que el asistente se ejecutara).
 - **Barra de carga en vivo al iniciar el juego:** sustituye la pantalla en negro durante el arranque por una pantalla táctica con progreso real de carga de módulos y compilación de los 49 shaders (`0% → 100%`).
 - **Vibración real en Android (háptica con intensidad):** implementado `vibrateAmplitude` con `VibrationEffect.createOneShot` (API 26+) y parcheado el metatable de `Joystick` (`isVibrationSupported`/`setVibration`) para enrutar la vibración del juego al motor háptico de la consola/móvil respetando la opción *Vibración* del menú del juego.

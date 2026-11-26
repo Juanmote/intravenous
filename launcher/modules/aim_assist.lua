@@ -1,8 +1,11 @@
--- Aim Assist / Auto-Aim module for Intravenous on Android (v0.3.0).
--- Directly steers Intravenous's native aiming reticle (camera:setMousePosition) toward
--- living, conscious, hostile enemies in playerActor.losList (native Line-of-Sight: NEVER shoots through walls).
--- Works across ALL gamepad modes (default cursor, Aim Snap, Twin-Stick) and touch controls,
--- and integrates natively into Intravenous's in-game Options -> Gamepad menu!
+-- Aim Assist / Auto-Aim module for Intravenous on Android (v0.4.1).
+-- Hooks directly into playerState:handleJoyCamera(dt) so aim steering runs INSIDE
+-- Intravenous's own handleCamera(dt) right BEFORE camera:mousePosition(), actor:setLookDelta(),
+-- actor:approachLookAngle(), and weapon firing — ensuring zero frame lag and zero overwrite
+-- across ALL gamepad modes (default cursor, Aim Snap, Twin-Stick) and touch controls.
+-- Discovers living, conscious enemies via both playerActor.losList and playerActor.quadtree
+-- and verifies true Line-of-Sight using Intravenous's native player:runGenericRaycast()
+-- (NEVER locks or shoots through walls).
 
 local M = {
     mode = "off", -- "off", "soft", "lock"
@@ -13,15 +16,23 @@ local M = {
     toast_timer = 0,
     on_change = nil,
     menu_hook_installed = false,
+    joy_hook_installed = false,
+    applied_this_frame = false,
     active_menu_buttons = setmetatable({}, { __mode = "k" }),
+    -- Lightweight diagnostics for optional Debug HUD
+    dbg_los = 0,
+    dbg_vis = 0,
+    dbg_hook = 0,
+    dbg_tgt = 0,
 }
 
-local SOFT_CONE_RAD = math.rad(28)
-local SOFT_RETICLE_PX = 160
-local SOFT_MAX_DIST = 780
+local SOFT_CONE_RAD = math.rad(38)
+local SOFT_AIM_CONE_RAD = math.rad(48)
+local SOFT_RETICLE_PX = 180
+local SOFT_MAX_DIST = 1000
 
-local LOCK_CONE_RAD = math.rad(72)
-local LOCK_MAX_DIST = 920
+local LOCK_STICK_CONE_RAD = math.rad(85)
+local LOCK_MAX_DIST = 1200
 
 local function normalize_angle(a)
     while a > math.pi do a = a - 2 * math.pi end
@@ -58,6 +69,12 @@ local function get_entity_center(obj)
 end
 
 local function world_to_screen(cam, wx, wy)
+    if type(cam.convertToScreen) == "function" then
+        local ok, sx, sy = pcall(cam.convertToScreen, cam, wx, wy)
+        if ok and type(sx) == "number" and type(sy) == "number" then
+            return sx, sy
+        end
+    end
     local sx = (wx - (cam.x or 0)) * (cam.scaleX or 1)
     local sy = (wy - (cam.y or 0)) * (cam.scaleY or 1)
     return sx, sy
@@ -65,17 +82,19 @@ end
 
 local function is_valid_enemy(obj, player)
     if not obj or obj == player or type(obj) ~= "table" then return false end
+    if obj.PLAYER == true then return false end
+    if obj.removed == true or obj.destroyed == true then return false end
 
     if type(obj.isValid) == "function" then
         local ok, v = pcall(obj.isValid, obj)
-        if ok and not v then return false end
+        if ok and v == false then return false end
     end
 
     local enemy = false
     if type(obj.isEnemy) == "function" then
         local ok, v = pcall(obj.isEnemy, obj)
         if ok then enemy = (v == true) end
-    elseif obj.isEnemy == true then
+    elseif obj.ENEMY == true or obj.isEnemy == true then
         enemy = true
     end
     if not enemy then return false end
@@ -99,6 +118,32 @@ local function is_valid_enemy(obj, player)
     return true
 end
 
+local function has_clear_los(player, px, py, obj, ex, ey)
+    if type(player.runGenericRaycast) ~= "function" then
+        return true
+    end
+    local ok, hit = pcall(player.runGenericRaycast, player, px, py, ex, ey, obj)
+    if not ok then
+        return false
+    end
+    if not hit or not hit.fixture then
+        return true
+    end
+    if hit.fraction == 1 then
+        return true
+    end
+    if hit.fixture == obj.fixture then
+        return true
+    end
+    if type(obj.getFixture) == "function" then
+        local okf, fix = pcall(obj.getFixture, obj)
+        if okf and fix ~= nil and hit.fixture == fix then
+            return true
+        end
+    end
+    return false
+end
+
 function M.get_label()
     if M.mode == "soft" then return "SOFT" end
     if M.mode == "lock" then return "LOCK" end
@@ -109,6 +154,11 @@ function M.get_localized_label()
     if M.mode == "soft" then return "Suave" end
     if M.mode == "lock" then return "Auto-Apuntado" end
     return "Desactivado"
+end
+
+function M.get_debug_string()
+    return string.format("AA:%s h=%d l=%d v=%d t=%d",
+        M.get_label(), M.dbg_hook, M.dbg_los, M.dbg_vis, M.dbg_tgt)
 end
 
 local function refresh_menu_buttons()
@@ -127,6 +177,7 @@ function M.set_mode(mode, show_toast)
         M.locked_target = nil
         M.locked_sx = nil
         M.locked_sy = nil
+        M.dbg_tgt = 0
     end
     refresh_menu_buttons()
     if show_toast then
@@ -231,6 +282,11 @@ end
 
 local function is_gameplay_active(player)
     if not player then return false end
+    if player.dead == true then return false end
+    if type(player.isDead) == "function" then
+        local okd, d = pcall(player.isDead, player)
+        if okd and d then return false end
+    end
     local mm = _G.mainMenu
     if mm and (mm.active == true or mm.isOpen == true) then
         return false
@@ -245,72 +301,113 @@ local function is_gameplay_active(player)
     return true
 end
 
-local function find_best_target(player, cam, mx, my, psx, psy, px, py, max_cone, max_dist, reticle_px)
-    local los = player.losList
-    if type(los) ~= "table" or #los == 0 then
-        return nil, nil, nil
+-- Gather all living, conscious enemies within max_dist that have clear Line-of-Sight
+-- (union of player.losList and player.quadtree:query verified via player:runGenericRaycast).
+local function gather_visible_enemies(player, cam, px, py, max_dist)
+    local sw, sh = love.graphics.getDimensions()
+    local margin = 56
+    local seen = {}
+    local visible = {}
+
+    local function consider(obj, already_in_los)
+        if not obj or seen[obj] then return end
+        seen[obj] = true
+        if not is_valid_enemy(obj, player) then return end
+
+        local ex, ey = get_entity_center(obj)
+        if not ex then return end
+
+        local wdx, wdy = ex - px, ey - py
+        local wdist = math.sqrt(wdx * wdx + wdy * wdy)
+        if wdist <= 6 or wdist > max_dist then return end
+
+        local tsx, tsy = world_to_screen(cam, ex, ey)
+        if tsx < -margin or tsx > sw + margin or tsy < -margin or tsy > sh + margin then
+            return
+        end
+
+        if not already_in_los then
+            if not has_clear_los(player, px, py, obj, ex, ey) then
+                return
+            end
+        end
+
+        visible[#visible + 1] = {
+            obj = obj,
+            ex = ex,
+            ey = ey,
+            sx = tsx,
+            sy = tsy,
+            wdist = wdist,
+        }
     end
 
-    local aim_ang = math.atan2(my - psy, mx - psx)
-    local sw, sh = love.graphics.getDimensions()
-    local margin = 48
+    -- 1. Enemies already confirmed in player's forward LOS list
+    local los = player.losList
+    local los_map = player.losMap
+    local los_count = (type(los) == "table") and #los or 0
+    M.dbg_los = los_count
+    if los_count > 0 then
+        for i = 1, los_count do
+            local obj = los[i]
+            local in_los = (type(los_map) ~= "table") or (los_map[obj] ~= false)
+            consider(obj, in_los)
+        end
+    end
 
-    local best_obj = nil
-    local best_sx, best_sy = nil, nil
-    local best_score = math.huge
-
-    for i = 1, #los do
-        local obj = los[i]
-        if is_valid_enemy(obj, player) then
-            local ex, ey = get_entity_center(obj)
-            if ex then
-                local wdx, wdy = ex - px, ey - py
-                local wdist = math.sqrt(wdx * wdx + wdy * wdy)
-                if wdist > 8 and wdist <= max_dist then
-                    local tsx, tsy = world_to_screen(cam, ex, ey)
-                    if tsx >= -margin and tsx <= sw + margin and tsy >= -margin and tsy <= sh + margin then
-                        local ang = math.atan2(tsy - psy, tsx - psx)
-                        local ang_diff = math.abs(angle_diff(aim_ang, ang))
-                        local rdx, rdy = tsx - mx, tsy - my
-                        local rdist = math.sqrt(rdx * rdx + rdy * rdy)
-
-                        local in_cone = (ang_diff <= max_cone)
-                        local in_reticle = (reticle_px and rdist <= reticle_px)
-                        if in_cone or in_reticle then
-                            local score = ang_diff * 1.8 + (rdist / math.max(1, sw)) * 0.9 + (wdist / max_dist) * 0.35
-                            if score < best_score then
-                                best_score = score
-                                best_obj = obj
-                                best_sx, best_sy = tsx, tsy
-                            end
-                        end
-                    end
+    -- 2. Nearby enemies in player's quadtree (handles 360-degree Auto-Aim & enemies outside narrow FOV cone)
+    local qt = player.quadtree
+    if qt and type(qt.query) == "function" then
+        local okq, results = pcall(qt.query, qt, px - max_dist, py - max_dist, max_dist * 2, max_dist * 2)
+        if okq and type(results) == "table" then
+            local n = #results
+            for i = 1, n do
+                local obj = results[i]
+                results[i] = nil -- Intravenous reuses the quadtree query table
+                if obj then
+                    consider(obj, false)
                 end
             end
         end
     end
 
-    return best_obj, best_sx, best_sy
+    M.dbg_vis = #visible
+    return visible, sw
 end
 
--- Called right AFTER game_update(dt) so we magnetize/lock the aiming reticle (camera:setMousePosition)
--- cleanly in all gamepad modes (cursor, Aim Snap, Twin-Stick) and touch controls.
-function M.post_update(dt)
-    if M.toast_timer > 0 then
-        M.toast_timer = math.max(0, M.toast_timer - (dt or 0))
-        if M.toast_timer == 0 then
-            M.toast_text = nil
+local function pick_best_from_list(visible, sw, mx, my, psx, psy, aim_ang, max_cone, max_dist, reticle_px)
+    local best = nil
+    local best_score = math.huge
+
+    for i = 1, #visible do
+        local c = visible[i]
+        local ang = math.atan2(c.sy - psy, c.sx - psx)
+        local ang_diff = math.abs(angle_diff(aim_ang, ang))
+        local rdx, rdy = c.sx - mx, c.sy - my
+        local rdist = math.sqrt(rdx * rdx + rdy * rdy)
+
+        local in_cone = (max_cone == nil) or (ang_diff <= max_cone)
+        local in_reticle = (reticle_px ~= nil) and (rdist <= reticle_px)
+        if in_cone or in_reticle then
+            local score = ang_diff * 1.6 + (rdist / math.max(1, sw)) * 0.85 + (c.wdist / max_dist) * 0.55
+            if score < best_score then
+                best_score = score
+                best = c
+            end
         end
     end
 
-    if not M.menu_hook_installed then
-        M.install_menu_hook()
-    end
+    return best
+end
 
+-- Core aim-assist step: called directly after playerState:handleJoyCamera(dt) inside
+-- Intravenous's own handleCamera(dt) (or via post_update fallback if state doesn't call it).
+function M.apply_aim_assist(dt)
     if M.mode == "off" then
         M.locked_target = nil
         M.locked_sx = nil
         M.locked_sy = nil
+        M.dbg_tgt = 0
         return
     end
 
@@ -321,6 +418,7 @@ function M.post_update(dt)
         M.locked_target = nil
         M.locked_sx = nil
         M.locked_sy = nil
+        M.dbg_tgt = 0
         return
     end
 
@@ -337,52 +435,143 @@ function M.post_update(dt)
         if oka then is_aiming = (va == true) end
     end
 
-    local cam_force = 0
+    local cam_ang, cam_force = nil, 0
     if type(player.getCameraDirection) == "function" then
-        local okc, _, f = pcall(player.getCameraDirection, player)
-        if okc and type(f) == "number" then cam_force = f end
+        local okc, a, f = pcall(player.getCameraDirection, player)
+        if okc then
+            if type(a) == "number" then cam_ang = a end
+            if type(f) == "number" then cam_force = f end
+        end
     end
 
-    local active = is_aiming or (cam_force > 0.10)
-    if not active then
-        M.locked_target = nil
-        M.locked_sx = nil
-        M.locked_sy = nil
+    local aim_ang = (cam_force > 0.12 and cam_ang) or math.atan2(my - psy, mx - psx)
+    local dt_clamped = math.min(0.05, math.max(0.001, dt or 0.016))
+
+    M.applied_this_frame = true
+
+    if M.mode == "lock" then
+        -- Auto-Apuntado: ALWAYS active whenever a living, visible enemy is in clear LOS on screen.
+        -- If right stick is tilted, prioritize enemies in that direction (easy target switching),
+        -- falling back to full 360-degree visible LOS scan.
+        local visible, sw = gather_visible_enemies(player, cam, px, py, LOCK_MAX_DIST)
+        local target = nil
+        if #visible > 0 then
+            if cam_force > 0.18 then
+                target = pick_best_from_list(visible, sw, mx, my, psx, psy, aim_ang, LOCK_STICK_CONE_RAD, LOCK_MAX_DIST, 220)
+            end
+            if not target then
+                target = pick_best_from_list(visible, sw, mx, my, psx, psy, aim_ang, nil, LOCK_MAX_DIST, nil)
+            end
+        end
+
+        if target then
+            M.locked_target = target.obj
+            M.locked_sx, M.locked_sy = target.sx, target.sy
+            M.dbg_tgt = 1
+            local dx, dy = target.sx - mx, target.sy - my
+            local nx, ny
+            if (dx * dx + dy * dy) <= 100 then
+                nx, ny = target.sx, target.sy
+            else
+                local rate = math.min(1, dt_clamped * 40)
+                nx = lerp(mx, target.sx, rate)
+                ny = lerp(my, target.sy, rate)
+            end
+            pcall(cam.setMousePosition, cam, nx, ny)
+        else
+            M.locked_target = nil
+            M.locked_sx, M.locked_sy = nil, nil
+            M.dbg_tgt = 0
+        end
+    elseif M.mode == "soft" then
+        -- Suave: magnetizes reticle when aiming, tilting right stick, or when reticle passes near an enemy.
+        local visible, sw = gather_visible_enemies(player, cam, px, py, SOFT_MAX_DIST)
+        local target = nil
+        if #visible > 0 then
+            if is_aiming or cam_force > 0.08 then
+                local cone = is_aiming and SOFT_AIM_CONE_RAD or SOFT_CONE_RAD
+                target = pick_best_from_list(visible, sw, mx, my, psx, psy, aim_ang, cone, SOFT_MAX_DIST, SOFT_RETICLE_PX)
+            else
+                -- Passive gentle magnetism only when crosshair is already close to an enemy
+                target = pick_best_from_list(visible, sw, mx, my, psx, psy, aim_ang, -1, SOFT_MAX_DIST, SOFT_RETICLE_PX * 0.75)
+            end
+        end
+
+        if target then
+            M.locked_target = target.obj
+            M.locked_sx, M.locked_sy = target.sx, target.sy
+            M.dbg_tgt = 1
+            local rate = math.min(1, dt_clamped * (is_aiming and 24 or 16))
+            local nx = lerp(mx, target.sx, rate)
+            local ny = lerp(my, target.sy, rate)
+            pcall(cam.setMousePosition, cam, nx, ny)
+        else
+            M.locked_target = nil
+            M.locked_sx, M.locked_sy = nil, nil
+            M.dbg_tgt = 0
+        end
+    end
+end
+
+-- Wrap playerState:handleJoyCamera on the base prototype so Aim Assist runs
+-- inside Intravenous's handleCamera(dt) right before actor:setLookDelta() & weapon fire.
+local function ensure_joy_camera_hook(player)
+    local st = player and player.state
+    if type(st) ~= "table" then return end
+
+    local owner = st
+    local visited = {}
+    while type(owner) == "table" and not visited[owner] do
+        visited[owner] = true
+        local fn = rawget(owner, "handleJoyCamera")
+        if type(fn) == "function" then
+            if not owner._iv_aim_assist_hooked then
+                owner.handleJoyCamera = function(self, dt, ...)
+                    local res = fn(self, dt, ...)
+                    local g = _G.game
+                    if g and self.actor == g.playerActor then
+                        pcall(M.apply_aim_assist, dt)
+                    end
+                    return res
+                end
+                owner._iv_aim_assist_hooked = true
+                M.joy_hook_installed = true
+                M.dbg_hook = 1
+            end
+            return
+        end
+        local mt = getmetatable(owner)
+        owner = (type(mt) == "table") and mt.__index or nil
+    end
+end
+
+-- Called right AFTER game_update(dt): maintains hooks, toast timer, and acts as fallback
+-- for any player state that did not invoke handleJoyCamera this frame.
+function M.post_update(dt)
+    if M.toast_timer > 0 then
+        M.toast_timer = math.max(0, M.toast_timer - (dt or 0))
+        if M.toast_timer == 0 then
+            M.toast_text = nil
+        end
+    end
+
+    if not M.menu_hook_installed then
+        M.install_menu_hook()
+    end
+
+    local game = _G.game
+    local player = game and game.playerActor
+    if player then
+        ensure_joy_camera_hook(player)
+    end
+
+    if M.applied_this_frame then
+        M.applied_this_frame = false
         return
     end
 
-    local dt_clamped = math.min(0.05, math.max(0.001, dt or 0.016))
-
-    if M.mode == "soft" then
-        local cone = is_aiming and (SOFT_CONE_RAD * 1.25) or SOFT_CONE_RAD
-        local target, tsx, tsy = find_best_target(player, cam, mx, my, psx, psy, px, py, cone, SOFT_MAX_DIST, SOFT_RETICLE_PX)
-        if target and tsx then
-            M.locked_target = target
-            M.locked_sx, M.locked_sy = tsx, tsy
-            local rate = math.min(1, dt_clamped * (is_aiming and 20 or 14))
-            local nx = lerp(mx, tsx, rate)
-            local ny = lerp(my, tsy, rate)
-            pcall(cam.setMousePosition, cam, nx, ny)
-        else
-            M.locked_target = nil
-            M.locked_sx, M.locked_sy = nil, nil
-        end
-    elseif M.mode == "lock" then
-        -- When holding AIM with neutral stick, scan full 360 deg of visible LOS enemies; otherwise +/-72 deg cone
-        local cone = (cam_force > 0.15) and LOCK_CONE_RAD or math.pi
-        local target, tsx, tsy = find_best_target(player, cam, mx, my, psx, psy, px, py, cone, LOCK_MAX_DIST, 240)
-        if target and tsx then
-            M.locked_target = target
-            M.locked_sx, M.locked_sy = tsx, tsy
-            local rate = math.min(1, dt_clamped * 34)
-            local nx = lerp(mx, tsx, rate)
-            local ny = lerp(my, tsy, rate)
-            pcall(cam.setMousePosition, cam, nx, ny)
-        else
-            M.locked_target = nil
-            M.locked_sx, M.locked_sy = nil, nil
-        end
-    end
+    M.apply_aim_assist(dt)
+    M.applied_this_frame = false
 end
 
 -- Keep legacy M.update alias just in case
