@@ -9,7 +9,7 @@ function love.conf(t)
     t.window.resizable = true
     t.window.fullscreen = false
     t.window.highdpi = true
-    t.window.usedpiscale = true
+    t.window.usedpiscale = false
 
     t.modules.audio = true
     t.modules.data = true

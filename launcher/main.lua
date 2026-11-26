@@ -139,6 +139,17 @@ local function do_experimental_launch()
         end
     end
 
+    -- Catch silent coroutine errors (e.g. inside loadingScreen) and copy traceback to clipboard
+    local orig_co_resume = coroutine.resume
+    coroutine.resume = function(co, ...)
+        local res = { orig_co_resume(co, ...) }
+        if res[1] == false then
+            local tb = tostring(res[2]) .. "\n" .. debug.traceback(co)
+            save_and_copy_error("COROUTINE ERROR (copied to clipboard)", tb, req_trace)
+        end
+        return unpack(res)
+    end
+
     -- Snapshot & clear launcher callbacks so invisible launcher buttons can't fire inside Intravenous
     local cb_names = {
         "update", "draw", "resize", "keypressed", "keyreleased",
@@ -172,6 +183,13 @@ local function do_experimental_launch()
             error("Failed to load main.lua: " .. tostring(lerr))
         end
         main_chunk()
+        local game_threaderror = love.threaderror
+        love.threaderror = function(thread, errstr)
+            save_and_copy_error("THREAD ERROR (copied to clipboard)", tostring(errstr), req_trace)
+            if game_threaderror then
+                return game_threaderror(thread, errstr)
+            end
+        end
         if love.load then
             love.load(_G.arg)
         end
