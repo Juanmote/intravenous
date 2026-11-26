@@ -1,5 +1,5 @@
 diff --git a/app/build.gradle b/app/build.gradle
-index 72bcd7a4..a076e7fb 100644
+index 72bcd7a4..78e562bb 100644
 --- a/app/build.gradle
 +++ b/app/build.gradle
 @@ -24,6 +24,9 @@ android {
@@ -7,17 +7,35 @@ index 72bcd7a4..a076e7fb 100644
          embed {
              dimension 'mode'
 +            applicationId 'com.juanmote.intravenous'
-+            versionCode 1
-+            versionName '0.1.0'
++            versionCode 2
++            versionName '0.2.0'
          }
          record {
              dimension 'recording'
 diff --git a/love/src/main/java/org/love2d/android/GameActivity.java b/love/src/main/java/org/love2d/android/GameActivity.java
-index b8607731..34ef953b 100644
+index b8607731..8d551d70 100644
 --- a/love/src/main/java/org/love2d/android/GameActivity.java
 +++ b/love/src/main/java/org/love2d/android/GameActivity.java
-@@ -34,17 +34,21 @@ import java.util.List;
+@@ -23,28 +23,39 @@ package org.love2d.android;
+ import org.libsdl.app.SDLActivity;
+ 
+ import java.io.BufferedOutputStream;
++import java.io.ByteArrayInputStream;
++import java.io.ByteArrayOutputStream;
+ import java.io.File;
+ import java.io.FileNotFoundException;
+ import java.io.FileOutputStream;
+ import java.io.IOException;
+ import java.io.InputStream;
++import java.io.SequenceInputStream;
+ import java.util.ArrayList;
+ import java.util.HashMap;
+ import java.util.List;
  import java.util.Map;
++import java.util.zip.CRC32;
++import java.util.zip.ZipEntry;
++import java.util.zip.ZipInputStream;
++import java.util.zip.ZipOutputStream;
  
  import android.Manifest;
 +import android.app.Activity;
@@ -38,12 +56,13 @@ index b8607731..34ef953b 100644
  import android.util.Log;
  import android.util.DisplayMetrics;
  import android.view.*;
-@@ -61,16 +65,24 @@ public class GameActivity extends SDLActivity {
+@@ -61,17 +72,29 @@ public class GameActivity extends SDLActivity {
      protected final int[] recordAudioRequestDummy = new int[1];
      public static final int EXTERNAL_STORAGE_REQUEST_CODE = 2;
      public static final int RECORD_AUDIO_REQUEST_CODE = 3;
 -    private static boolean immersiveActive = false;
 +    public static final int IV_PICK_FILE_REQUEST_CODE = 7701;
++    public static final String ACTION_OPEN_LAUNCHER = "com.juanmote.intravenous.OPEN_LAUNCHER";
 +    private static boolean immersiveActive = true;
      private static boolean needToCopyGameInArchive = false;
      private boolean storagePermissionUnnecessary = false;
@@ -61,11 +80,15 @@ index b8607731..34ef953b 100644
 +    private volatile String ivImportMessage = "";
 +    private volatile String ivImportResultPath = "";
 +    private volatile String ivTargetDir = "";
++    private volatile boolean ivOpenLauncherRequested = false;
 +
      private static native void nativeSetDefaultStreamValues(int sampleRate, int framesPerBurst);
++    private static native void nativePauseAudio();
++    private static native void nativeResumeAudio();
  
      @Override
-@@ -124,9 +136,10 @@ public class GameActivity extends SDLActivity {
+     protected String[] getLibraries() {
+@@ -124,14 +147,18 @@ public class GameActivity extends SDLActivity {
          nativeSetDefaultStreamValues(getAudioFreq(), getAudioSMP());
  
          if (android.os.Build.VERSION.SDK_INT >= 28) {
@@ -78,11 +101,79 @@ index b8607731..34ef953b 100644
      }
  
      @Override
-@@ -272,6 +285,47 @@ public class GameActivity extends SDLActivity {
+     protected void onNewIntent(Intent intent) {
+         Log.d("GameActivity", "onNewIntent() with " + intent);
++        if (intent != null && ACTION_OPEN_LAUNCHER.equals(intent.getAction())) {
++            ivOpenLauncherRequested = true;
++        }
+         if (!embed) {
+             handleIntent(intent);
+             resetNative();
+@@ -140,7 +167,10 @@ public class GameActivity extends SDLActivity {
+     }
+ 
+     protected void handleIntent(Intent intent) {
+-        Uri game = intent.getData();
++        if (intent != null && ACTION_OPEN_LAUNCHER.equals(intent.getAction())) {
++            ivOpenLauncherRequested = true;
++        }
++        Uri game = intent != null ? intent.getData() : null;
+ 
+         if (!embed && game != null) {
+             String scheme = game.getScheme();
+@@ -266,12 +296,95 @@ public class GameActivity extends SDLActivity {
+             Log.d("GameActivity", "Cancelling vibration");
+             vibrator.cancel();
+         }
++        try {
++            nativePauseAudio();
++        } catch (Throwable ignored) {}
+         super.onPause();
+     }
+ 
      @Override
      public void onResume() {
          super.onResume();
++        try {
++            nativeResumeAudio();
++        } catch (Throwable ignored) {}
 +        applyImmersiveFullscreen();
++    }
++
++    @Keep
++    public boolean consumeIvOpenLauncherFlag() {
++        boolean v = ivOpenLauncherRequested;
++        ivOpenLauncherRequested = false;
++        return v;
++    }
++
++    @Keep
++    public void forceIvExit() {
++        runOnUiThread(new Runnable() {
++            @Override
++            public void run() {
++                try {
++                    if (vibrator != null) {
++                        vibrator.cancel();
++                    }
++                    try {
++                        nativePauseAudio();
++                    } catch (Throwable ignored) {}
++                    if (android.os.Build.VERSION.SDK_INT >= 21) {
++                        finishAndRemoveTask();
++                    } else {
++                        finish();
++                    }
++                } catch (Throwable ignored) {}
++                new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(new Runnable() {
++                    @Override
++                    public void run() {
++                        android.os.Process.killProcess(android.os.Process.myPid());
++                        System.exit(0);
++                    }
++                }, 80);
++            }
++        });
 +    }
 +
 +    @Override
@@ -126,7 +217,7 @@ index b8607731..34ef953b 100644
      }
  
      @Keep
-@@ -284,6 +338,9 @@ public class GameActivity extends SDLActivity {
+@@ -284,6 +397,9 @@ public class GameActivity extends SDLActivity {
          }
  
          immersiveActive = immersive_mode;
@@ -136,7 +227,7 @@ index b8607731..34ef953b 100644
      }
  
      @Keep
-@@ -291,6 +348,267 @@ public class GameActivity extends SDLActivity {
+@@ -291,6 +407,331 @@ public class GameActivity extends SDLActivity {
          return immersiveActive;
      }
  
@@ -337,37 +428,101 @@ index b8607731..34ef953b 100644
 +                            throw new IOException("Not a valid intravenous.exe or ZIP archive (PK header not found).");
 +                        }
 +
-+                        ivImportMessage = "Extracting ZIP payload (offset " + zipOffset + ")...";
++                        ivImportMessage = "Optimizing payload for fast boot (offset " + zipOffset + ")...";
 +                        out = new BufferedOutputStream(new FileOutputStream(tmpFile, false), 1024 * 1024);
 +
-+                        long written = 0;
 +                        int firstWrite = probeLen - zipOffset;
-+                        if (firstWrite > 0) {
-+                            out.write(probe, zipOffset, firstWrite);
-+                            written += firstWrite;
-+                        }
++                        InputStream zipStream = new SequenceInputStream(
++                            new ByteArrayInputStream(probe, zipOffset, firstWrite), in);
++                        ZipInputStream zis = new ZipInputStream(zipStream);
++                        ZipOutputStream zos = new ZipOutputStream(out);
++                        zos.setLevel(0);
 +
-+                        byte[] buf = new byte[512 * 1024];
-+                        long expected = (totalSize > zipOffset) ? (totalSize - zipOffset) : -1;
-+                        int n;
-+                        while ((n = in.read(buf)) != -1) {
-+                            out.write(buf, 0, n);
-+                            written += n;
-+                            if (expected > 0) {
-+                                float p = (float) written / (float) expected;
-+                                if (p > 0.99f) p = 0.99f;
-+                                ivImportProgress = p;
-+                                ivImportMessage = String.format("Copying to storage: %.0f MB / %.0f MB",
-+                                    written / 1048576.0, expected / 1048576.0);
-+                            } else {
-+                                ivImportMessage = String.format("Copying to storage: %.0f MB...", written / 1048576.0);
++                        final int MAX_STORED_MEM = 24 * 1024 * 1024;
++                        byte[] buf = new byte[256 * 1024];
++                        ByteArrayOutputStream entryBuf = new ByteArrayOutputStream(512 * 1024);
++                        CRC32 crc = new CRC32();
++                        long totalWritten = 0;
++                        int fileCount = 0;
++                        long expected = (totalSize > zipOffset) ? (long) ((totalSize - zipOffset) * 1.04) : -1;
++
++                        ZipEntry inEntry;
++                        while ((inEntry = zis.getNextEntry()) != null) {
++                            String name = inEntry.getName();
++                            if (inEntry.isDirectory()) {
++                                ZipEntry dirEntry = new ZipEntry(name);
++                                dirEntry.setMethod(ZipEntry.STORED);
++                                dirEntry.setSize(0);
++                                dirEntry.setCompressedSize(0);
++                                dirEntry.setCrc(0);
++                                zos.putNextEntry(dirEntry);
++                                zos.closeEntry();
++                                zis.closeEntry();
++                                continue;
++                            }
++
++                            entryBuf.reset();
++                            crc.reset();
++                            boolean overflow = false;
++                            ZipEntry fallbackEntry = null;
++                            int n;
++                            while ((n = zis.read(buf)) != -1) {
++                                if (!overflow) {
++                                    if (entryBuf.size() + n <= MAX_STORED_MEM) {
++                                        entryBuf.write(buf, 0, n);
++                                        crc.update(buf, 0, n);
++                                    } else {
++                                        overflow = true;
++                                        fallbackEntry = new ZipEntry(name);
++                                        fallbackEntry.setMethod(ZipEntry.DEFLATED);
++                                        zos.putNextEntry(fallbackEntry);
++                                        entryBuf.writeTo(zos);
++                                        zos.write(buf, 0, n);
++                                        entryBuf.reset();
++                                    }
++                                } else {
++                                    zos.write(buf, 0, n);
++                                }
++                                totalWritten += n;
++                            }
++
++                            if (!overflow) {
++                                byte[] bytes = entryBuf.toByteArray();
++                                ZipEntry outEntry = new ZipEntry(name);
++                                outEntry.setMethod(ZipEntry.STORED);
++                                outEntry.setSize(bytes.length);
++                                outEntry.setCompressedSize(bytes.length);
++                                outEntry.setCrc(crc.getValue());
++                                zos.putNextEntry(outEntry);
++                                zos.write(bytes);
++                            }
++                            zos.closeEntry();
++                            zis.closeEntry();
++                            fileCount++;
++
++                            if ((fileCount & 7) == 0 || totalWritten % (4 * 1024 * 1024) < 256 * 1024) {
++                                if (expected > 0) {
++                                    float p = (float) totalWritten / (float) expected;
++                                    if (p > 0.99f) p = 0.99f;
++                                    ivImportProgress = p;
++                                    ivImportMessage = String.format("Installing fast-load data: %.0f MB / %.0f MB (%d files)",
++                                        totalWritten / 1048576.0, expected / 1048576.0, fileCount);
++                                } else {
++                                    ivImportMessage = String.format("Installing fast-load data: %.0f MB (%d files)...",
++                                        totalWritten / 1048576.0, fileCount);
++                                }
 +                            }
 +                        }
-+                        out.flush();
-+                        out.close();
++
++                        zos.finish();
++                        zos.close();
 +                        out = null;
-+                        in.close();
++                        zis.close();
 +                        in = null;
++
++                        if (fileCount == 0) {
++                            throw new IOException("No files found inside ZIP payload.");
++                        }
 +
 +                        if (finalFile.exists()) {
 +                            finalFile.delete();

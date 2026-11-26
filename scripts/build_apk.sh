@@ -2,13 +2,15 @@
 set -euo pipefail
 
 # Builds the Intravenous Android APK using love-android 11.4 + LuaJIT 2.1.ROLLING.
+# Automatically applies patches/, Adaptive Icons, and Android App Shortcuts for reproducible builds.
 # Usage:
 #   ./scripts/build_apk.sh [normal|embed] [debug|release]
-# Default: normal debug (assembleNormalNoRecordDebug)
+# Default: embed debug (assembleEmbedNoRecordDebug)
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 LOVE_ANDROID_DIR="${REPO_ROOT}/love-android"
-FLAVOR="${1:-normal}"
+LOVE_CORE_DIR="${LOVE_ANDROID_DIR}/love/src/jni/love"
+FLAVOR="${1:-embed}"
 BUILD_TYPE="${2:-debug}"
 
 export JAVA_HOME="${JDK17_HOME:-/usr/lib/jvm/java-17-openjdk-amd64}"
@@ -21,7 +23,28 @@ if [[ ! -d "${JAVA_HOME}" ]]; then
   exit 1
 fi
 
+apply_patch_if_needed() {
+  local repo_dir="$1"
+  local patch_file="$2"
+  if git -C "${repo_dir}" apply --check --reverse "${patch_file}" >/dev/null 2>&1; then
+    echo "Patch already applied: $(basename "${patch_file}")"
+  else
+    echo "Applying patch: $(basename "${patch_file}")"
+    git -C "${repo_dir}" apply "${patch_file}"
+  fi
+}
+
+echo "=== Syncing patches and embed resources ==="
+apply_patch_if_needed "${LOVE_ANDROID_DIR}" "${REPO_ROOT}/patches/love-android-embed.patch"
+apply_patch_if_needed "${LOVE_CORE_DIR}" "${REPO_ROOT}/patches/love-core-android-saf.patch"
+
 if [[ "${FLAVOR}" == "embed" ]]; then
+  cp "${REPO_ROOT}/patches/embed-AndroidManifest.xml" "${LOVE_ANDROID_DIR}/app/src/embed/AndroidManifest.xml"
+  if [[ -d "${REPO_ROOT}/patches/embed-res" ]]; then
+    mkdir -p "${LOVE_ANDROID_DIR}/app/src/embed/res"
+    cp -r "${REPO_ROOT}/patches/embed-res/." "${LOVE_ANDROID_DIR}/app/src/embed/res/"
+  fi
+
   echo "=== Packaging launcher into game.love ==="
   mkdir -p "${LOVE_ANDROID_DIR}/app/src/embed/assets"
   rm -f "${LOVE_ANDROID_DIR}/app/src/embed/assets/game.love"

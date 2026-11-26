@@ -8,6 +8,7 @@ local M = {
     mounted = false,
     mounted_source = nil,
     mounted_is_external = false,
+    mounted_at_root = false,
 }
 
 local function file_info(path)
@@ -239,6 +240,7 @@ function M.unmount()
     M.mounted = false
     M.mounted_source = nil
     M.mounted_is_external = false
+    M.mounted_at_root = false
 end
 
 local function mount_path(source, is_external, mount_point, append)
@@ -249,15 +251,19 @@ local function mount_path(source, is_external, mount_point, append)
 end
 
 function M.mount_candidate(entry, mount_point, target_dir)
-    mount_point = mount_point or M.MOUNT_POINT
+    if mount_point == nil then
+        mount_point = M.MOUNT_POINT
+    end
+    local append = (mount_point ~= "")
     M.unmount()
 
     -- Case 1: Native external mount directly from MicroSD / External storage (zero copy!)
     if love.filesystem._ivMountExternal and entry.path then
-        if mount_path(entry.path, true, mount_point, true) then
+        if mount_path(entry.path, true, mount_point, append) then
             M.mounted = true
             M.mounted_source = entry.path
             M.mounted_is_external = true
+            M.mounted_at_root = (mount_point == "")
             M.set_saved_payload_path(entry.path)
             return true, "Mounted directly: " .. entry.path
         end
@@ -265,10 +271,11 @@ function M.mount_candidate(entry, mount_point, target_dir)
 
     -- Case 2: Already inside LÖVE save dir
     if entry.in_save_dir and entry.save_name then
-        if mount_path(entry.save_name, false, mount_point, true) then
+        if mount_path(entry.save_name, false, mount_point, append) then
             M.mounted = true
             M.mounted_source = entry.save_name
             M.mounted_is_external = false
+            M.mounted_at_root = (mount_point == "")
             return true, "Mounted from save dir: " .. entry.save_name
         end
     end
@@ -286,13 +293,14 @@ function M.mount_candidate(entry, mount_point, target_dir)
 
     local use_ext = (love.filesystem._ivMountExternal ~= nil)
     local src = use_ext and dst_path or M.CACHE_ZIP_NAME
-    if not mount_path(src, use_ext, mount_point, true) then
+    if not mount_path(src, use_ext, mount_point, append) then
         return false, "PhysFS failed to mount: " .. tostring(src)
     end
 
     M.mounted = true
     M.mounted_source = src
     M.mounted_is_external = use_ext
+    M.mounted_at_root = (mount_point == "")
     return true, string.format("Extracted (offset %d) & mounted %s", offset, dst_path)
 end
 
@@ -300,14 +308,19 @@ function M.remount_at_root()
     if not M.mounted or not M.mounted_source then
         return false
     end
+    if M.mounted_at_root then
+        return true
+    end
     local src = M.mounted_source
     local is_ext = M.mounted_is_external
     love.filesystem.unmount(src)
     local ok = mount_path(src, is_ext, "", false)
     if not ok then
         mount_path(src, is_ext, M.MOUNT_POINT, true)
+        M.mounted_at_root = false
         return false
     end
+    M.mounted_at_root = true
     return true
 end
 
@@ -315,6 +328,7 @@ function M.restore_launcher_mount()
     if not M.mounted or not M.mounted_source then return end
     love.filesystem.unmount(M.mounted_source)
     mount_path(M.mounted_source, M.mounted_is_external, M.MOUNT_POINT, true)
+    M.mounted_at_root = false
 end
 
 return M

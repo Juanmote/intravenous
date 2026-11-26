@@ -1,8 +1,17 @@
 diff --git a/src/common/android.cpp b/src/common/android.cpp
-index 9de92d243..45a78551f 100644
+index 9de92d243..e7c0f65f1 100644
 --- a/src/common/android.cpp
 +++ b/src/common/android.cpp
-@@ -823,6 +823,93 @@ const char *getCRequirePath()
+@@ -36,6 +36,8 @@
+ #include <unistd.h>
+ 
+ #include "physfs.h"
++#include "common/Module.h"
++#include "audio/Audio.h"
+ 
+ namespace love
+ {
+@@ -823,7 +825,138 @@ const char *getCRequirePath()
  	return path;
  }
  
@@ -93,14 +102,59 @@ index 9de92d243..45a78551f 100644
 +	return callStringMethod("getIvImportStatus");
 +}
 +
++bool shouldIvOpenLauncher()
++{
++	JNIEnv *env = (JNIEnv*) SDL_AndroidGetJNIEnv();
++	jobject activity = (jobject) SDL_AndroidGetActivity();
++	jclass clazz(env->GetObjectClass(activity));
++	jmethodID mid = env->GetMethodID(clazz, "consumeIvOpenLauncherFlag", "()Z");
++	bool res = false;
++	if (mid)
++		res = env->CallBooleanMethod(activity, mid) != JNI_FALSE;
++	else
++		env->ExceptionClear();
++	env->DeleteLocalRef(activity);
++	env->DeleteLocalRef(clazz);
++	return res;
++}
++
++void forceIvExit()
++{
++	JNIEnv *env = (JNIEnv*) SDL_AndroidGetJNIEnv();
++	jobject activity = (jobject) SDL_AndroidGetActivity();
++	jclass clazz(env->GetObjectClass(activity));
++	jmethodID mid = env->GetMethodID(clazz, "forceIvExit", "()V");
++	if (mid)
++		env->CallVoidMethod(activity, mid);
++	else
++		env->ExceptionClear();
++	env->DeleteLocalRef(activity);
++	env->DeleteLocalRef(clazz);
++}
++
  } // android
  } // love
  
++extern "C" JNIEXPORT void JNICALL Java_org_love2d_android_GameActivity_nativePauseAudio(JNIEnv *, jclass)
++{
++	auto *audio = love::Module::getInstance<love::audio::Audio>(love::Module::M_AUDIO);
++	if (audio)
++		audio->pauseContext();
++}
++
++extern "C" JNIEXPORT void JNICALL Java_org_love2d_android_GameActivity_nativeResumeAudio(JNIEnv *, jclass)
++{
++	auto *audio = love::Module::getInstance<love::audio::Audio>(love::Module::M_AUDIO);
++	if (audio)
++		audio->resumeContext();
++}
++
+ #endif // LOVE_ANDROID
 diff --git a/src/common/android.h b/src/common/android.h
-index 543a94a9e..0cd3716fa 100644
+index 543a94a9e..788080d42 100644
 --- a/src/common/android.h
 +++ b/src/common/android.h
-@@ -103,6 +103,13 @@ bool checkFusedGame(void **physfsIO_Out);
+@@ -103,6 +103,15 @@ bool checkFusedGame(void **physfsIO_Out);
  
  const char *getCRequirePath();
  
@@ -110,15 +164,56 @@ index 543a94a9e..0cd3716fa 100644
 +void setIvSavedPayloadPath(const std::string &path);
 +bool openIvFilePicker(const std::string &targetDir);
 +std::string getIvImportStatus();
++bool shouldIvOpenLauncher();
++void forceIvExit();
 +
  } // android
  } // love
  
+diff --git a/src/modules/audio/openal/Audio.cpp b/src/modules/audio/openal/Audio.cpp
+index 3f8193f2c..d662789a9 100644
+--- a/src/modules/audio/openal/Audio.cpp
++++ b/src/modules/audio/openal/Audio.cpp
+@@ -307,11 +307,34 @@ std::vector<love::audio::Source*> Audio::pause()
+ 
+ void Audio::pauseContext()
+ {
++#ifdef LOVE_ANDROID
++	if (device)
++	{
++		typedef void (ALC_APIENTRY *LPALCDEVICEPAUSESOFT)(ALCdevice *);
++		static LPALCDEVICEPAUSESOFT pPause = nullptr;
++		if (!pPause)
++			pPause = (LPALCDEVICEPAUSESOFT) alcGetProcAddress(device, "alcDevicePauseSOFT");
++		if (pPause)
++			pPause(device);
++	}
++#else
+ 	alcMakeContextCurrent(nullptr);
++#endif
+ }
+ 
+ void Audio::resumeContext()
+ {
++#ifdef LOVE_ANDROID
++	if (device)
++	{
++		typedef void (ALC_APIENTRY *LPALCDEVICERESUMESOFT)(ALCdevice *);
++		static LPALCDEVICERESUMESOFT pResume = nullptr;
++		if (!pResume)
++			pResume = (LPALCDEVICERESUMESOFT) alcGetProcAddress(device, "alcDeviceResumeSOFT");
++		if (pResume)
++			pResume(device);
++	}
++#endif
+ 	if (context && alcGetCurrentContext() != context)
+ 		alcMakeContextCurrent(context);
+ }
 diff --git a/src/modules/filesystem/wrap_Filesystem.cpp b/src/modules/filesystem/wrap_Filesystem.cpp
-index a99f60c99..15e49806f 100644
+index a99f60c99..468c7ed61 100644
 --- a/src/modules/filesystem/wrap_Filesystem.cpp
 +++ b/src/modules/filesystem/wrap_Filesystem.cpp
-@@ -949,6 +949,70 @@ int w_getSize(lua_State *L)
+@@ -949,6 +949,88 @@ int w_getSize(lua_State *L)
  	return 1;
  }
  
@@ -186,10 +281,28 @@ index a99f60c99..15e49806f 100644
 +	return 1;
 +}
 +
++int w_ivShouldOpenLauncher(lua_State *L)
++{
++#ifdef LOVE_ANDROID
++	luax_pushboolean(L, love::android::shouldIvOpenLauncher());
++#else
++	luax_pushboolean(L, false);
++#endif
++	return 1;
++}
++
++int w_ivForceExit(lua_State *L)
++{
++#ifdef LOVE_ANDROID
++	love::android::forceIvExit();
++#endif
++	return 0;
++}
++
  // List of functions to wrap.
  static const luaL_Reg functions[] =
  {
-@@ -956,6 +1020,12 @@ static const luaL_Reg functions[] =
+@@ -956,6 +1038,14 @@ static const luaL_Reg functions[] =
  	{ "setFused", w_setFused },
  	{ "isFused", w_isFused },
  	{ "_setAndroidSaveExternal", w_setAndroidSaveExternal },
@@ -199,6 +312,8 @@ index a99f60c99..15e49806f 100644
 +	{ "_ivSetSavedPayloadPath", w_ivSetSavedPayloadPath },
 +	{ "_ivPickGameFile", w_ivPickGameFile },
 +	{ "_ivGetImportStatus", w_ivGetImportStatus },
++	{ "_ivShouldOpenLauncher", w_ivShouldOpenLauncher },
++	{ "_ivForceExit", w_ivForceExit },
  	{ "setIdentity", w_setIdentity },
  	{ "getIdentity", w_getIdentity },
  	{ "setSource", w_setSource },

@@ -7,8 +7,8 @@
   <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
 
   <application
-      android:icon="@drawable/love"
-      android:roundIcon="@drawable/love"
+      android:icon="@mipmap/ic_launcher"
+      android:roundIcon="@mipmap/ic_launcher_round"
       android:label="Intravenous"
       tools:replace="android:label,android:icon" >
     <activity
@@ -17,6 +17,9 @@
         android:screenOrientation="sensorLandscape"
         android:resizeableActivity="true"
         tools:replace="android:label,android:screenOrientation,android:resizeableActivity" >
+      <meta-data
+          android:name="android.app.shortcuts"
+          android:resource="@xml/shortcuts" />
     </activity>
   </application>
 </manifest>

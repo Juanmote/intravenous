@@ -1,8 +1,9 @@
--- Intravenous Android Launcher (v0.1.0 — Standalone Engine + Launcher, zero copyrighted assets)
+-- Intravenous Android Launcher (v0.2.0 — Standalone Engine + Launcher, zero copyrighted assets)
 -- Features:
---   * Native Android file picker (SAF) + MicroSD external storage preference
---   * Auto-launch straight into fullscreen Intravenous once intravenous.exe / .zip is configured
---   * Sleek adaptive UI for 16:9 (Odin 3, phones), 4:3 (476H), and 1:1 (Retroid Pocket Classic, RG Rotate)
+--   * Native Android file picker (SAF) + MicroSD external storage + uncompressed STORED ZIP fast-load
+--   * Instant direct launch straight into Intravenous (0s splash); access options via Android App Shortcut
+--   * Clean suspend/resume (OpenAL device pause + Lua focus guard) and full process exit on quit
+--   * Configurable Aim Assist (OFF / SOFT / LOCK) using native Line-of-Sight + L3+R3 quick toggle
 --   * Translucent tactical virtual touch controls with automatic hide when physical gamepad is detected
 
 local exe_mounter    = require("modules.exe_mounter")
@@ -11,13 +12,12 @@ local steam_stub     = require("modules.steam_stub")
 local shader_compat  = require("modules.shader_compat")
 local android_compat = require("modules.android_compat")
 local touch_controls = require("modules.touch_controls")
+local aim_assist     = require("modules.aim_assist")
 
 local SETTINGS_FILE = "launcher_settings.txt"
 
 local state = {
-    mode = "menu", -- "splash", "menu", "importing"
-    splash_timer = 0,
-    splash_duration = 1.35,
+    mode = "menu", -- "menu", "importing"
     candidates = {},
     selected_idx = 1,
     storage_dirs = {},
@@ -38,11 +38,22 @@ local state = {
 local function save_settings()
     local lines = {
         "touch_mode=" .. tostring(touch_controls.mode),
+        "aim_assist=" .. tostring(aim_assist.mode),
         "debug_hud=" .. tostring(state.debug_hud),
         "auto_launch=" .. tostring(state.auto_launch),
         "storage_idx=" .. tostring(state.storage_idx),
     }
     pcall(love.filesystem.write, SETTINGS_FILE, table.concat(lines, "\n") .. "\n")
+end
+
+aim_assist.on_change = function()
+    save_settings()
+end
+
+touch_controls.on_custom_action = function(code)
+    if code == "aim_assist" then
+        aim_assist.cycle_mode(true)
+    end
 end
 
 local function load_settings()
@@ -52,6 +63,8 @@ local function load_settings()
         local k, v = line:match("^([^=]+)=(.+)$")
         if k == "touch_mode" then
             touch_controls.set_mode(v)
+        elseif k == "aim_assist" then
+            aim_assist.set_mode(v, false)
         elseif k == "debug_hud" then
             state.debug_hud = (v == "true")
         elseif k == "auto_launch" then
@@ -77,17 +90,14 @@ local function build_menu_items()
         table.insert(items, { id = "launch", label = "PLAY INTRAVENOUS", primary = true })
     end
     if exe_mounter.has_native_picker() then
-        table.insert(items, { id = "pick", label = exe_mounter.mounted and "Change intravenous.exe / .zip" or "SELECT intravenous.exe / .zip", primary = not exe_mounter.mounted })
+        table.insert(items, { id = "pick", label = exe_mounter.mounted and "Change / Re-optimize intravenous.exe" or "SELECT intravenous.exe / .zip", primary = not exe_mounter.mounted })
     else
         table.insert(items, { id = "scan_mount", label = "Scan & Mount intravenous.exe", primary = not exe_mounter.mounted })
     end
-    if #state.storage_dirs > 1 then
-        table.insert(items, { id = "storage", label = "Storage: " .. stor.label })
-    else
-        table.insert(items, { id = "storage", label = "Storage: " .. stor.label })
-    end
+    table.insert(items, { id = "storage", label = "Storage: " .. stor.label })
+    table.insert(items, { id = "aimassist", label = "Aim Assist (L3+R3 in-game): " .. aim_assist.get_label() })
     table.insert(items, { id = "touch", label = "Touch Controls: " .. touch_controls.mode:upper() .. (touch_controls.physical_gamepad_connected and " (Gamepad)" or "") })
-    table.insert(items, { id = "autolaunch", label = "Auto-Launch on Open: " .. (state.auto_launch and "ON" or "OFF") })
+    table.insert(items, { id = "autolaunch", label = "Direct Launch (Skip Menu): " .. (state.auto_launch and "ON" or "OFF") })
     table.insert(items, { id = "debughud", label = "Debug FPS/Res HUD: " .. (state.debug_hud and "ON" or "OFF") })
     table.insert(items, { id = "diag", label = state.show_diag and "Hide Diagnostics" or "Bytecode Diagnostics" })
     if state.show_diag then
@@ -96,7 +106,7 @@ local function build_menu_items()
     return items
 end
 
-local function refresh_scan_and_automount()
+local function refresh_scan_and_automount(mount_point)
     state.storage_dirs = exe_mounter.get_storage_dirs()
     if state.storage_idx > #state.storage_dirs then
         state.storage_idx = 1
@@ -105,7 +115,8 @@ local function refresh_scan_and_automount()
     if #state.candidates > 0 then
         state.selected_idx = 1
         local best = state.candidates[1]
-        local ok, msg = exe_mounter.mount_candidate(best, exe_mounter.MOUNT_POINT, get_selected_storage().path)
+        local mp = (mount_point ~= nil) and mount_point or exe_mounter.MOUNT_POINT
+        local ok, msg = exe_mounter.mount_candidate(best, mp, get_selected_storage().path)
         if ok then
             state.status = "Ready (" .. best.storage_label .. ")"
             return true
@@ -276,6 +287,7 @@ local function do_launch_game()
         local game_gpp = love.gamepadpressed
         love.gamepadpressed = function(j, btn)
             touch_controls.on_physical_gamepad_activity(j)
+            if aim_assist.on_gamepadpressed(j, btn) then return end
             if game_gpp then game_gpp(j, btn) end
         end
 
@@ -316,6 +328,74 @@ local function do_launch_game()
             if game_mp then game_mp(x, y, button, istouch, presses) end
         end
 
+        -- Clean suspend/resume when console sleeps or app is minimized
+        local app_paused = false
+        local paused_sources = nil
+        local saved_master_vol = nil
+
+        local function set_app_paused(paused)
+            if paused == app_paused then return end
+            app_paused = paused
+            if paused then
+                if love.audio then
+                    if love.audio.getVolume then
+                        local okv, vol = pcall(love.audio.getVolume)
+                        if okv then saved_master_vol = vol end
+                    end
+                    if love.audio.pause then
+                        local okp, srcs = pcall(love.audio.pause)
+                        if okp then paused_sources = srcs end
+                    end
+                    if love.audio.setVolume then
+                        pcall(love.audio.setVolume, 0)
+                    end
+                end
+            else
+                if love.audio then
+                    if saved_master_vol ~= nil and love.audio.setVolume then
+                        pcall(love.audio.setVolume, saved_master_vol)
+                    end
+                    if paused_sources and #paused_sources > 0 and love.audio.play then
+                        pcall(love.audio.play, paused_sources)
+                    end
+                    paused_sources = nil
+                    saved_master_vol = nil
+                end
+            end
+        end
+
+        local game_focus = love.focus
+        love.focus = function(focused)
+            set_app_paused(not focused)
+            if game_focus then game_focus(focused) end
+        end
+
+        local game_visible = love.visible
+        love.visible = function(visible)
+            set_app_paused(not visible)
+            if game_visible then game_visible(visible) end
+        end
+
+        -- Ensure full clean process exit on Android when quitting Intravenous
+        local game_quit = love.quit
+        love.quit = function()
+            local abort = false
+            if game_quit then
+                local okq, resq = pcall(game_quit)
+                if okq and resq == true then
+                    abort = true
+                end
+            end
+            if abort then return true end
+            if love.audio and love.audio.stop then
+                pcall(love.audio.stop)
+            end
+            if love.filesystem and love.filesystem._ivForceExit then
+                pcall(love.filesystem._ivForceExit)
+            end
+            return false
+        end
+
         local dbg_frames = 0
         local show_dbg = state.debug_hud
         local last_w, last_h = love.graphics.getDimensions()
@@ -323,6 +403,7 @@ local function do_launch_game()
         local game_draw = love.draw
 
         love.update = function(dt)
+            if app_paused then return end
             dbg_frames = dbg_frames + 1
             local cw, ch = love.graphics.getDimensions()
             if cw > 0 and ch > 0 and (cw ~= last_w or ch ~= last_h) then
@@ -330,6 +411,7 @@ local function do_launch_game()
                 android_compat.enforceFullscreenResolution()
                 touch_controls.layout(cw, ch)
             end
+            pcall(aim_assist.update, dt)
             if game_update then
                 local oku, erru = xpcall(function() game_update(dt) end, function(e) return debug.traceback(tostring(e), 2) end)
                 if not oku and not last_err_banner then
@@ -351,6 +433,9 @@ local function do_launch_game()
             -- Draw translucent virtual touch controls (auto-hidden when physical gamepad connected)
             touch_controls.draw()
 
+            -- Draw Aim Assist mode toast if active
+            pcall(aim_assist.draw)
+
             -- Optional debug HUD or fatal error banner (Intravenous uses 0..255 setColor)
             if last_err_banner or show_dbg then
                 love.graphics.push("all")
@@ -366,11 +451,11 @@ local function do_launch_game()
                     love.graphics.printf(last_err_banner, 14, 14, love.graphics.getWidth() - 28, "left")
                 elseif show_dbg then
                     love.graphics.setColor(0, 0, 0, 155)
-                    love.graphics.rectangle("fill", 6, 6, 260, 22)
+                    love.graphics.rectangle("fill", 6, 6, 310, 22)
                     love.graphics.setColor(80, 255, 160, 255)
-                    love.graphics.print(string.format("FPS:%d %dx%d Touch:%s",
+                    love.graphics.print(string.format("FPS:%d %dx%d Touch:%s AA:%s",
                         love.timer.getFPS(), love.graphics.getWidth(), love.graphics.getHeight(),
-                        touch_controls.visible and "ON" or "OFF"), 10, 9)
+                        touch_controls.visible and "ON" or "OFF", aim_assist.get_label()), 10, 9)
                 end
                 love.graphics.pop()
             end
@@ -423,6 +508,10 @@ local function trigger_action(id)
         else
             state.status = "Only one storage volume detected: " .. get_selected_storage().path
         end
+    elseif id == "aimassist" then
+        aim_assist.cycle_mode(false)
+        save_settings()
+        state.status = "Aim Assist: " .. aim_assist.get_label() .. " (also toggleable in-game with L3+R3)"
     elseif id == "touch" then
         touch_controls.cycle_mode()
         save_settings()
@@ -430,7 +519,7 @@ local function trigger_action(id)
     elseif id == "autolaunch" then
         state.auto_launch = not state.auto_launch
         save_settings()
-        state.status = "Auto-Launch: " .. (state.auto_launch and "ON" or "OFF")
+        state.status = "Direct Launch: " .. (state.auto_launch and "ON (Skip Menu)" or "OFF")
     elseif id == "debughud" then
         state.debug_hud = not state.debug_hud
         save_settings()
@@ -438,7 +527,7 @@ local function trigger_action(id)
     elseif id == "diag" then
         state.show_diag = not state.show_diag
         if state.show_diag then
-            state.diag_lines = bytecode_diag.run_mounted_diagnostics(exe_mounter.mounted and exe_mounter.MOUNT_POINT or nil)
+            state.diag_lines = bytecode_diag.run_mounted_diagnostics(exe_mounter.mounted and (exe_mounter.mounted_at_root and "" or exe_mounter.MOUNT_POINT) or nil)
         end
     elseif id == "copy_log" then
         local text = table.concat(state.diag_lines, "\n") .. "\nSaveDir: " .. love.filesystem.getSaveDirectory()
@@ -457,13 +546,17 @@ function love.load()
     touch_controls.refresh_gamepad_state()
     touch_controls.layout(love.graphics.getDimensions())
 
-    local mounted = refresh_scan_and_automount()
-    if mounted and state.auto_launch then
-        state.mode = "splash"
-        state.splash_timer = 0
+    local open_launcher = love.filesystem._ivShouldOpenLauncher and love.filesystem._ivShouldOpenLauncher() or false
+    if not open_launcher and state.auto_launch then
+        -- Fast path: single direct mount at root ("") and immediate launch (0s splash!)
+        if refresh_scan_and_automount("") then
+            do_launch_game()
+            return
+        end
     else
-        state.mode = "menu"
+        refresh_scan_and_automount(exe_mounter.MOUNT_POINT)
     end
+    state.mode = "menu"
 end
 
 function love.resize(w, h)
@@ -479,20 +572,15 @@ function love.joystickremoved()
 end
 
 function love.update(dt)
-    if state.mode == "splash" then
-        state.splash_timer = state.splash_timer + dt
-        if state.splash_timer >= state.splash_duration then
-            do_launch_game()
-        end
-    elseif state.mode == "importing" then
+    if state.mode == "importing" then
         local st = exe_mounter.get_import_status()
         state.import_progress = st.progress or 0
         state.import_message = st.message or ""
         if st.state == "done" and st.result_path ~= "" then
-            state.status = "Imported! Launching Intravenous..."
+            state.status = "Installed! Launching Intravenous..."
             local ok, msg = exe_mounter.mount_candidate(
                 { path = st.result_path, storage_label = get_selected_storage().label },
-                exe_mounter.MOUNT_POINT,
+                "",
                 get_selected_storage().path
             )
             if ok then
@@ -509,17 +597,8 @@ function love.update(dt)
 end
 
 local button_rects = {}
-local splash_options_rect = nil
 
 function love.keypressed(key)
-    if state.mode == "splash" then
-        if key == "escape" or key == "backspace" or key == "tab" then
-            state.mode = "menu"
-        elseif key == "return" or key == "space" then
-            do_launch_game()
-        end
-        return
-    end
     if state.mode ~= "menu" then return end
     local items = build_menu_items()
     if key == "up" or key == "w" then
@@ -530,20 +609,15 @@ function love.keypressed(key)
         local it = items[state.menu_idx]
         if it then trigger_action(it.id) end
     elseif key == "escape" then
+        if love.filesystem and love.filesystem._ivForceExit then
+            pcall(love.filesystem._ivForceExit)
+        end
         love.event.quit()
     end
 end
 
 function love.gamepadpressed(j, button)
     touch_controls.on_physical_gamepad_activity(j)
-    if state.mode == "splash" then
-        if button == "back" or button == "b" or button == "y" then
-            state.mode = "menu"
-        elseif button == "a" or button == "start" then
-            do_launch_game()
-        end
-        return
-    end
     if state.mode ~= "menu" then return end
     local items = build_menu_items()
     if button == "dpup" then
@@ -557,16 +631,6 @@ function love.gamepadpressed(j, button)
 end
 
 local function handle_tap(x, y)
-    if state.mode == "splash" then
-        if splash_options_rect then
-            local r = splash_options_rect
-            if x >= r.x and x <= r.x + r.w and y >= r.y and y <= r.y + r.h then
-                state.mode = "menu"
-                return true
-            end
-        end
-        return false
-    end
     if state.mode ~= "menu" then return false end
     for i, r in ipairs(button_rects) do
         if x >= r.x and x <= r.x + r.w and y >= r.y and y <= r.y + r.h then
@@ -604,40 +668,10 @@ function love.draw()
     love.graphics.setColor(0.06, 0.07, 0.09)
     love.graphics.rectangle("fill", 0, 0, w, h)
 
-    if state.mode == "splash" then
-        local cx, cy = w * 0.5, h * 0.44
-        love.graphics.setColor(0.88, 0.22, 0.24)
-        love.graphics.printf("INTRAVENOUS", 0, cy - 36, w, "center")
-        love.graphics.setColor(0.75, 0.80, 0.86)
-        love.graphics.printf("Launching...  (" .. tostring(state.status) .. ")", 0, cy, w, "center")
-
-        -- Progress bar
-        local bw = math.min(360, w * 0.65)
-        local bh = 8
-        local bx = (w - bw) * 0.5
-        local by = cy + 32
-        love.graphics.setColor(0.16, 0.19, 0.24)
-        love.graphics.rectangle("fill", bx, by, bw, bh, 4, 4)
-        love.graphics.setColor(0.88, 0.22, 0.24)
-        love.graphics.rectangle("fill", bx, by, bw * math.min(1, state.splash_timer / state.splash_duration), bh, 4, 4)
-
-        -- Options button
-        local ow, oh = 240, 44
-        local ox, oy = (w - ow) * 0.5, h - pad - oh - 16
-        splash_options_rect = { x = ox, y = oy, w = ow, h = oh }
-        love.graphics.setColor(0.14, 0.17, 0.22)
-        love.graphics.rectangle("fill", ox, oy, ow, oh, 8, 8)
-        love.graphics.setColor(0.45, 0.52, 0.60)
-        love.graphics.rectangle("line", ox, oy, ow, oh, 8, 8)
-        love.graphics.setColor(0.92, 0.95, 0.98)
-        love.graphics.printf("Launcher Options (SELECT / B)", ox, oy + 14, ow, "center")
-        return
-    end
-
     if state.mode == "importing" then
         local cy = h * 0.42
         love.graphics.setColor(0.88, 0.22, 0.24)
-        love.graphics.printf("IMPORTING GAME DATA", 0, cy - 34, w, "center")
+        love.graphics.printf("INSTALLING GAME DATA", 0, cy - 34, w, "center")
         love.graphics.setColor(0.85, 0.90, 0.95)
         love.graphics.printf(state.import_message, pad, cy, w - pad * 2, "center")
 
@@ -658,14 +692,15 @@ function love.draw()
     -- Menu / Setup Screen
     local y = pad
     love.graphics.setColor(0.88, 0.22, 0.24)
-    love.graphics.print("INTRAVENOUS — ANDROID LAUNCHER (v0.1.0)", pad, y)
+    love.graphics.print("INTRAVENOUS — ANDROID LAUNCHER (v0.2.0)", pad, y)
     y = y + 22
 
     love.graphics.setColor(0.65, 0.72, 0.80)
-    love.graphics.print(string.format("Screen: %dx%d | Gamepad: %s | Touch: %s",
+    love.graphics.print(string.format("Screen: %dx%d | Gamepad: %s | Touch: %s | Aim Assist: %s",
         w, h,
         touch_controls.physical_gamepad_connected and "CONNECTED" or "None",
-        touch_controls.mode:upper()), pad, y)
+        touch_controls.mode:upper(),
+        aim_assist.get_label()), pad, y)
     y = y + 24
 
     -- Status bar
@@ -680,11 +715,11 @@ function love.draw()
     local is_wide = (w >= h * 1.15) and state.show_diag
     local menu_w = is_wide and math.floor((w - pad * 3) * 0.44) or math.min(540, w - pad * 2)
     local menu_x = is_wide and pad or math.floor((w - menu_w) * 0.5)
-    local btn_h = math.max(36, math.min(46, math.floor((h - y - pad - (#items * 6)) / math.max(1, #items))))
+    local btn_h = math.max(34, math.min(44, math.floor((h - y - pad - 24 - (#items * 6)) / math.max(1, #items))))
     button_rects = {}
 
     for i, item in ipairs(items) do
-        local by = y + (i - 1) * (btn_h + 7)
+        local by = y + (i - 1) * (btn_h + 6)
         local selected = (i == state.menu_idx)
         if item.primary then
             love.graphics.setColor(selected and 0.78 or 0.58, selected and 0.18 or 0.14, selected and 0.20 or 0.16)
@@ -714,7 +749,7 @@ function love.draw()
     -- Optional diagnostics panel
     if state.show_diag then
         local dx = is_wide and (pad * 2 + menu_w) or pad
-        local dy = is_wide and y or (y + #items * (btn_h + 7) + 10)
+        local dy = is_wide and y or (y + #items * (btn_h + 6) + 10)
         local dw = is_wide and (w - dx - pad) or (w - pad * 2)
         local dh = math.max(80, h - dy - pad)
 
@@ -733,9 +768,9 @@ function love.draw()
         love.graphics.setScissor()
     end
 
-    -- Footer storage hint
+    -- Footer hint
     if not state.show_diag then
         love.graphics.setColor(0.45, 0.52, 0.60)
-        love.graphics.printf("No copyrighted files included — bring your own Steam intravenous.exe", pad, h - pad - 14, w - pad * 2, "center")
+        love.graphics.printf("Tip: Long-press the app icon -> 'Opciones del Launcher' to reopen this menu anytime", pad, h - pad - 14, w - pad * 2, "center")
     end
 end

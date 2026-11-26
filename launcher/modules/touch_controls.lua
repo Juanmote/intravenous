@@ -206,6 +206,8 @@ function M.layout(w, h)
           x = left_x + sm_r * 4.70, y = M.dpad.cy - dpad_r - btn_r * 0.75, r = sm_r * 0.95, pressed = false },
 
         -- Top-edge subtle tactical toggles
+        { id = "aa",     label = "AA",    kind = "callback", code = "aim_assist",  accent = "teal",
+          x = pad + sm_r, y = pad + sm_r * 0.8, r = sm_r * 0.85, pressed = false },
         { id = "nvg",    label = "NVG",   kind = "button",  code = "dpright",      accent = "teal",
           x = w - pad - sm_r, y = pad + sm_r * 0.8, r = sm_r * 0.85, pressed = false },
         { id = "whstl",  label = "OK/SH", kind = "button",  code = "a",            accent = "white",
@@ -282,6 +284,8 @@ function M.touchpressed(id, x, y)
             M.active_touches[id] = { kind = "button", ref = b }
             if b.kind == "trigger" then
                 emit_trigger(b.code, true)
+            elseif b.kind == "callback" then
+                if M.on_custom_action then pcall(M.on_custom_action, b.code) end
             else
                 emit_button(b.code, true)
             end
@@ -337,7 +341,7 @@ function M.touchreleased(id)
         b.pressed = false
         if b.kind == "trigger" then
             emit_trigger(b.code, false)
-        else
+        elseif b.kind ~= "callback" then
             emit_button(b.code, false)
         end
     elseif t.kind == "dpad" then
