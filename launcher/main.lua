@@ -90,7 +90,7 @@ local function build_menu_items()
         table.insert(items, { id = "launch", label = "PLAY INTRAVENOUS", primary = true })
     end
     if exe_mounter.has_native_picker() then
-        table.insert(items, { id = "pick", label = exe_mounter.mounted and "Change / Re-optimize intravenous.exe" or "SELECT intravenous.exe / .zip", primary = not exe_mounter.mounted })
+        table.insert(items, { id = "pick", label = exe_mounter.mounted and "Re-import / Unpack intravenous.exe (Fastest Boot)" or "SELECT intravenous.exe / .zip", primary = not exe_mounter.mounted })
     else
         table.insert(items, { id = "scan_mount", label = "Scan & Mount intravenous.exe", primary = not exe_mounter.mounted })
     end
@@ -156,11 +156,17 @@ local function save_and_copy_error(tag, tb, extra_trace)
 end
 
 local orig_setColor_01 = love.graphics and love.graphics.setColor or nil
+local last_boot_draw_t = -1
 
-local function draw_boot_progress(pct, msg)
+local function draw_boot_progress(pct, msg, force)
     if not love.graphics or not love.graphics.isActive or not love.graphics.isActive() then
         return
     end
+    local now = love.timer and love.timer.getTime and love.timer.getTime() or 0
+    if not force and last_boot_draw_t >= 0 and (now - last_boot_draw_t) < 0.25 then
+        return
+    end
+    last_boot_draw_t = now
     pcall(function()
         local setCol = orig_setColor_01 or love.graphics.setColor
         local w, h = love.graphics.getDimensions()
@@ -235,26 +241,19 @@ local function do_launch_game()
     local boot_req_count = 0
     local boot_shader_count = 0
     local req_trace = {}
+    local req_trace_idx = 0
     local orig_require = _G.require
     _G.require = function(modname)
-        table.insert(req_trace, "-> require('" .. tostring(modname) .. "')")
+        req_trace_idx = (req_trace_idx % 25) + 1
+        req_trace[req_trace_idx] = tostring(modname)
         if boot_active then
             boot_req_count = boot_req_count + 1
-            if boot_req_count % 22 == 0 then
+            if boot_req_count % 30 == 0 then
                 local pct = 0.16 + math.min(0.46, (boot_req_count / 380) * 0.46)
                 draw_boot_progress(pct, "Cargando modulos...")
             end
         end
-        local ok_r, res = xpcall(function()
-            return orig_require(modname)
-        end, function(e)
-            return debug.traceback(tostring(e), 2)
-        end)
-        if not ok_r then
-            table.insert(req_trace, "!! FAIL require('" .. tostring(modname) .. "'): " .. tostring(res))
-            error(res, 0)
-        end
-        return res
+        return orig_require(modname)
     end
 
     local orig_newShader = love.graphics and love.graphics.newShader
@@ -263,7 +262,7 @@ local function do_launch_game()
             local sh = orig_newShader(...)
             if boot_active then
                 boot_shader_count = boot_shader_count + 1
-                if boot_shader_count % 4 == 0 or boot_shader_count == 1 then
+                if boot_shader_count == 1 or boot_shader_count % 8 == 0 then
                     local pct = 0.62 + math.min(0.32, (boot_shader_count / 49) * 0.32)
                     draw_boot_progress(pct, string.format("Compilando shaders (%d/49)...", math.min(49, boot_shader_count)))
                 end
@@ -339,7 +338,10 @@ local function do_launch_game()
             love.load(_G.arg)
         end
 
-        draw_boot_progress(0.98, "Iniciando Intravenous...")
+        -- Persist learned shader strategies in a single write so next boot compiles with 0 retries
+        pcall(shader_compat.flush_cache)
+
+        draw_boot_progress(0.98, "Iniciando Intravenous...", true)
         boot_active = false
         if orig_newShader then
             love.graphics.newShader = orig_newShader
@@ -663,9 +665,9 @@ function love.load()
 
     local open_launcher = love.filesystem._ivShouldOpenLauncher and love.filesystem._ivShouldOpenLauncher() or false
     if not open_launcher and state.auto_launch then
-        draw_boot_progress(0.04, "Buscando datos del juego...")
-        -- Fast path: single direct mount at root ("") and immediate launch
-        if refresh_scan_and_automount("") then
+        draw_boot_progress(0.05, "Iniciando Intravenous...", true)
+        -- Instant fast-path: mount saved path directly without scanning 15+ locations
+        if exe_mounter.try_fast_mount("") or refresh_scan_and_automount("") then
             do_launch_game()
             return
         end
@@ -821,7 +823,7 @@ function love.draw()
     -- Menu / Setup Screen
     local y = pad
     love.graphics.setColor(0.88, 0.22, 0.24)
-    love.graphics.print("INTRAVENOUS — ANDROID LAUNCHER (v0.4.0)", pad, y)
+    love.graphics.print("INTRAVENOUS — ANDROID LAUNCHER (v1.0.1)", pad, y)
     y = y + 22
 
     love.graphics.setColor(0.65, 0.72, 0.80)

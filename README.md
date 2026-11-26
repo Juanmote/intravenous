@@ -1,4 +1,4 @@
-# Intravenous — Android Port (`v1.0.0`)
+# Intravenous — Android Port (`v1.0.1`)
 
 Port no oficial de **Intravenous** (Steam) para Android con arquitectura **motor + launcher independiente** (`com.juanmote.intravenous`).
 
@@ -6,10 +6,10 @@ Port no oficial de **Intravenous** (Steam) para Android con arquitectura **motor
 
 ---
 
-## Características principales (`v1.0.0`)
+## Características principales (`v1.0.1`)
 
-- **Arranque directo + barra de carga en vivo:** inicia directamente el juego con una barra de progreso real de carga de módulos y compilación de los 49 shaders (`0% → 100%`).
-- **Importación rápida y soporte MicroSD (Android SAF):** selecciona tu `intravenous.exe` (o `.zip`) con el selector nativo de Android; se reempaqueta en modo `STORED` (sin compresión) para carga instantánea y prioriza almacenamiento en MicroSD si está disponible.
+- **Arranque rápido optimizado + barra de carga en vivo:** montaje directo sin escaneo (`fast-path`), caché persistente de estrategia de los **49 shaders** (`shader_strategy_cache.txt`, 0 reintentos fallidos en GPU) y desempaquetado directo a carpeta (`game_unpacked/`) para carga instantánea sin parsear el índice ZIP de 525 MB.
+- **Importación rápida y soporte MicroSD (Android SAF):** selecciona tu `intravenous.exe` (o `.zip`) con el selector nativo de Android; soporta almacenamiento interno (máxima velocidad) y MicroSD.
 - **Compatibilidad gráfica completa (OpenGL ES 3.0):** parcheo dinámico de los **49/49 shaders** del juego, fallback automático de formatos de canvas (`rg11b10f → rgba16f → rgba8 → normal`) y pantalla completa nativa sin bordes en relaciones **16:9, 4:3 y 1:1**.
 - **Asistente de apuntado / Auto-Apuntado nativo:**
   - Integrado directamente dentro del menú del juego en **`Opciones → Mando → Asistente de apuntado`** (también conmutable en partida con **`L3 + R3`** o el botón táctil `AA`).

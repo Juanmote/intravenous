@@ -4,6 +4,7 @@
 local M = {
     KNOWN_ZIP_OFFSET = 70656,
     MOUNT_POINT = "iv",
+    UNPACKED_DIR_NAME = "game_unpacked",
     CACHE_ZIP_NAME = "intravenous_payload.zip",
     mounted = false,
     mounted_source = nil,
@@ -13,12 +14,18 @@ local M = {
 
 local function file_info(path)
     if not path or path == "" then return nil end
+    -- Check if path is an unpacked game directory (contains main.lua)
+    local mf = io.open(path .. "/main.lua", "rb")
+    if mf then
+        mf:close()
+        return { path = path, size = 1, is_dir = true }
+    end
     local f = io.open(path, "rb")
     if not f then return nil end
     local size = f:seek("end") or 0
     f:close()
     if size <= 0 then return nil end
-    return { path = path, size = size }
+    return { path = path, size = size, is_dir = false }
 end
 
 -- Returns list of writable storage directories: { { removable=bool, label=string, path=string }, ... }
@@ -113,8 +120,9 @@ function M.scan()
         add_if_exists(saved, { is_payload = true, storage_label = "Saved Location" })
     end
 
-    -- 2. All Android external/MicroSD app dirs (MicroSD first!)
+    -- 2. All Android external/MicroSD app dirs
     for _, d in ipairs(M.get_storage_dirs()) do
+        add_if_exists(d.path .. "/" .. M.UNPACKED_DIR_NAME, { is_payload = true, storage_label = d.label .. " (Unpacked)" })
         add_if_exists(d.path .. "/" .. M.CACHE_ZIP_NAME, { is_payload = true, storage_label = d.label })
         add_if_exists(d.path .. "/intravenous.love", { is_payload = true, storage_label = d.label })
         add_if_exists(d.path .. "/intravenous.exe", { is_payload = false, storage_label = d.label })
@@ -248,6 +256,25 @@ local function mount_path(source, is_external, mount_point, append)
         return love.filesystem._ivMountExternal(source, mount_point, append)
     end
     return love.filesystem.mount(source, mount_point, append)
+end
+
+-- Instant boot fast-path: directly mount the saved payload path (unpacked dir or zip)
+-- without scanning 15+ fallback storage locations.
+function M.try_fast_mount(mount_point)
+    if not love.filesystem._ivMountExternal then return false end
+    local saved = M.get_saved_payload_path()
+    if not saved then return false end
+    local mp = (mount_point ~= nil) and mount_point or ""
+    local append = (mp ~= "")
+    M.unmount()
+    if mount_path(saved, true, mp, append) then
+        M.mounted = true
+        M.mounted_source = saved
+        M.mounted_is_external = true
+        M.mounted_at_root = (mp == "")
+        return true
+    end
+    return false
 end
 
 function M.mount_candidate(entry, mount_point, target_dir)

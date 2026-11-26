@@ -1,5 +1,5 @@
 diff --git a/app/build.gradle b/app/build.gradle
-index 72bcd7a4..30c4a773 100644
+index 72bcd7a4..06714cc7 100644
 --- a/app/build.gradle
 +++ b/app/build.gradle
 @@ -24,6 +24,9 @@ android {
@@ -7,13 +7,13 @@ index 72bcd7a4..30c4a773 100644
          embed {
              dimension 'mode'
 +            applicationId 'com.juanmote.intravenous'
-+            versionCode 6
-+            versionName '1.0.0'
++            versionCode 7
++            versionName '1.0.1'
          }
          record {
              dimension 'recording'
 diff --git a/love/src/main/java/org/love2d/android/GameActivity.java b/love/src/main/java/org/love2d/android/GameActivity.java
-index b8607731..76473c87 100644
+index b8607731..6d6e63f5 100644
 --- a/love/src/main/java/org/love2d/android/GameActivity.java
 +++ b/love/src/main/java/org/love2d/android/GameActivity.java
 @@ -23,28 +23,41 @@ package org.love2d.android;
@@ -237,7 +237,7 @@ index b8607731..76473c87 100644
      }
  
      @Keep
-@@ -291,6 +417,700 @@ public class GameActivity extends SDLActivity {
+@@ -291,6 +417,703 @@ public class GameActivity extends SDLActivity {
          return immersiveActive;
      }
  
@@ -415,8 +415,13 @@ index b8607731..76473c87 100644
 +                        File outDir = new File(outDirPath);
 +                        if (!outDir.exists()) outDir.mkdirs();
 +
-+                        File finalFile = new File(outDir, "intravenous_payload.zip");
-+                        tmpFile = new File(outDir, "intravenous_payload.zip.tmp");
++                        File finalDir = new File(outDir, "game_unpacked");
++                        File tmpDir = new File(outDir, "game_unpacked_tmp");
++                        deleteRecursive(tmpDir);
++                        if (!tmpDir.mkdirs() && !tmpDir.isDirectory()) {
++                            throw new IOException("Could not create temp unpack dir: " + tmpDir.getAbsolutePath());
++                        }
++                        String tmpCanonical = tmpDir.getCanonicalPath() + File.separator;
 +
 +                        in = getContentResolver().openInputStream(uri);
 +                        if (in == null) {
@@ -438,95 +443,68 @@ index b8607731..76473c87 100644
 +                            throw new IOException("Not a valid intravenous.exe or ZIP archive (PK header not found).");
 +                        }
 +
-+                        ivImportMessage = "Optimizing payload for fast boot (offset " + zipOffset + ")...";
-+                        out = new BufferedOutputStream(new FileOutputStream(tmpFile, false), 1024 * 1024);
-+
++                        ivImportMessage = "Unpacking game data for instant boot (offset " + zipOffset + ")...";
 +                        int firstWrite = probeLen - zipOffset;
 +                        InputStream zipStream = new SequenceInputStream(
 +                            new ByteArrayInputStream(probe, zipOffset, firstWrite), in);
 +                        ZipInputStream zis = new ZipInputStream(zipStream);
-+                        ZipOutputStream zos = new ZipOutputStream(out);
-+                        zos.setLevel(0);
 +
-+                        final int MAX_STORED_MEM = 24 * 1024 * 1024;
 +                        byte[] buf = new byte[256 * 1024];
-+                        ByteArrayOutputStream entryBuf = new ByteArrayOutputStream(512 * 1024);
-+                        CRC32 crc = new CRC32();
 +                        long totalWritten = 0;
 +                        int fileCount = 0;
-+                        long expected = (totalSize > zipOffset) ? (long) ((totalSize - zipOffset) * 1.04) : -1;
++                        long expected = (totalSize > zipOffset) ? (long) ((totalSize - zipOffset) * 1.05) : -1;
 +
 +                        ZipEntry inEntry;
 +                        while ((inEntry = zis.getNextEntry()) != null) {
 +                            String name = inEntry.getName();
++                            if (name == null || name.length() == 0) {
++                                zis.closeEntry();
++                                continue;
++                            }
++                            name = name.replace('\\', '/');
++                            File outFile = new File(tmpDir, name);
++                            String outCanonical = outFile.getCanonicalPath();
++                            if (!outCanonical.startsWith(tmpCanonical)) {
++                                zis.closeEntry();
++                                continue;
++                            }
 +                            if (inEntry.isDirectory()) {
-+                                ZipEntry dirEntry = new ZipEntry(name);
-+                                dirEntry.setMethod(ZipEntry.STORED);
-+                                dirEntry.setSize(0);
-+                                dirEntry.setCompressedSize(0);
-+                                dirEntry.setCrc(0);
-+                                zos.putNextEntry(dirEntry);
-+                                zos.closeEntry();
++                                outFile.mkdirs();
 +                                zis.closeEntry();
 +                                continue;
 +                            }
 +
-+                            entryBuf.reset();
-+                            crc.reset();
-+                            boolean overflow = false;
-+                            ZipEntry fallbackEntry = null;
-+                            int n;
-+                            while ((n = zis.read(buf)) != -1) {
-+                                if (!overflow) {
-+                                    if (entryBuf.size() + n <= MAX_STORED_MEM) {
-+                                        entryBuf.write(buf, 0, n);
-+                                        crc.update(buf, 0, n);
-+                                    } else {
-+                                        overflow = true;
-+                                        fallbackEntry = new ZipEntry(name);
-+                                        fallbackEntry.setMethod(ZipEntry.DEFLATED);
-+                                        zos.putNextEntry(fallbackEntry);
-+                                        entryBuf.writeTo(zos);
-+                                        zos.write(buf, 0, n);
-+                                        entryBuf.reset();
-+                                    }
-+                                } else {
-+                                    zos.write(buf, 0, n);
++                            File parent = outFile.getParentFile();
++                            if (parent != null && !parent.exists()) {
++                                parent.mkdirs();
++                            }
++                            OutputStream fos = new BufferedOutputStream(new FileOutputStream(outFile, false), 64 * 1024);
++                            try {
++                                int n;
++                                while ((n = zis.read(buf)) != -1) {
++                                    fos.write(buf, 0, n);
++                                    totalWritten += n;
 +                                }
-+                                totalWritten += n;
++                            } finally {
++                                fos.close();
 +                            }
-+
-+                            if (!overflow) {
-+                                byte[] bytes = entryBuf.toByteArray();
-+                                ZipEntry outEntry = new ZipEntry(name);
-+                                outEntry.setMethod(ZipEntry.STORED);
-+                                outEntry.setSize(bytes.length);
-+                                outEntry.setCompressedSize(bytes.length);
-+                                outEntry.setCrc(crc.getValue());
-+                                zos.putNextEntry(outEntry);
-+                                zos.write(bytes);
-+                            }
-+                            zos.closeEntry();
 +                            zis.closeEntry();
 +                            fileCount++;
 +
-+                            if ((fileCount & 7) == 0 || totalWritten % (4 * 1024 * 1024) < 256 * 1024) {
++                            if ((fileCount & 15) == 0 || totalWritten % (4 * 1024 * 1024) < 256 * 1024) {
 +                                if (expected > 0) {
 +                                    float p = (float) totalWritten / (float) expected;
 +                                    if (p > 0.99f) p = 0.99f;
 +                                    ivImportProgress = p;
-+                                    ivImportMessage = String.format("Installing fast-load data: %.0f MB / %.0f MB (%d files)",
++                                    ivImportMessage = String.format("Unpacking fast-boot data: %.0f MB / %.0f MB (%d files)",
 +                                        totalWritten / 1048576.0, expected / 1048576.0, fileCount);
 +                                } else {
-+                                    ivImportMessage = String.format("Installing fast-load data: %.0f MB (%d files)...",
++                                    ivImportMessage = String.format("Unpacking fast-boot data: %.0f MB (%d files)...",
 +                                        totalWritten / 1048576.0, fileCount);
 +                                }
 +                            }
 +                        }
 +
-+                        zos.finish();
-+                        zos.close();
-+                        out = null;
 +                        zis.close();
 +                        in = null;
 +
@@ -534,18 +512,25 @@ index b8607731..76473c87 100644
 +                            throw new IOException("No files found inside ZIP payload.");
 +                        }
 +
-+                        if (finalFile.exists()) {
-+                            finalFile.delete();
++                        ivImportMessage = "Finalizing unpacked directory...";
++                        if (finalDir.exists()) {
++                            deleteRecursive(finalDir);
 +                        }
-+                        if (!tmpFile.renameTo(finalFile)) {
-+                            throw new IOException("Failed to finalize " + finalFile.getAbsolutePath());
++                        if (!tmpDir.renameTo(finalDir)) {
++                            throw new IOException("Failed to finalize " + finalDir.getAbsolutePath());
 +                        }
-+                        tmpFile = null;
++                        tmpDir = null;
 +
-+                        setIvSavedPayloadPath(finalFile.getAbsolutePath());
-+                        ivImportResultPath = finalFile.getAbsolutePath();
++                        // Remove legacy 525MB payload zip in same folder to free storage
++                        File legacyZip = new File(outDir, "intravenous_payload.zip");
++                        if (legacyZip.exists()) {
++                            legacyZip.delete();
++                        }
++
++                        setIvSavedPayloadPath(finalDir.getAbsolutePath());
++                        ivImportResultPath = finalDir.getAbsolutePath();
 +                        ivImportProgress = 1.0f;
-+                        ivImportMessage = "Ready! Saved to " + finalFile.getAbsolutePath();
++                        ivImportMessage = "Ready! Unpacked " + fileCount + " files to " + finalDir.getAbsolutePath();
 +                        ivImportState = "done";
 +                    } catch (Exception e) {
 +                        Log.e("GameActivity", "Import error", e);
@@ -822,6 +807,19 @@ index b8607731..76473c87 100644
 +        super.onActivityResult(requestCode, resultCode, data);
 +    }
 +
++    private static void deleteRecursive(File f) {
++        if (f == null || !f.exists()) return;
++        if (f.isDirectory()) {
++            File[] children = f.listFiles();
++            if (children != null) {
++                for (File c : children) {
++                    deleteRecursive(c);
++                }
++            }
++        }
++        f.delete();
++    }
++
 +    private static boolean isExcludedSaveEntry(String relPath) {
 +        String lower = relPath.toLowerCase();
 +        return lower.equals("intravenous_payload.zip")
@@ -829,6 +827,11 @@ index b8607731..76473c87 100644
 +            || lower.equals("intravenous.exe")
 +            || lower.equals("intravenous.love")
 +            || lower.equals("launch_error.txt")
++            || lower.equals("shader_strategy_cache.txt")
++            || lower.equals("game_unpacked")
++            || lower.startsWith("game_unpacked/")
++            || lower.equals("game_unpacked_tmp")
++            || lower.startsWith("game_unpacked_tmp/")
 +            || lower.endsWith(".tmp");
 +    }
 +
@@ -938,7 +941,7 @@ index b8607731..76473c87 100644
      @Keep
      public static String getGamePath() {
          GameActivity self = (GameActivity) mSingleton; // use SDL provided one
-@@ -317,9 +1137,29 @@ public class GameActivity extends SDLActivity {
+@@ -317,9 +1140,29 @@ public class GameActivity extends SDLActivity {
  
      @Keep
      public static void vibrate(double seconds) {

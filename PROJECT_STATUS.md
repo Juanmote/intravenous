@@ -32,6 +32,12 @@
 
 ## 2. Historial de versiones
 
+### `v1.0.1` (Optimizaciones de arranque rápido)
+- **Caché persistente de estrategia de shaders (`shader_strategy_cache.txt`)** + heurística previa en `shader_compat.lua`: elimina las compilaciones fallidas en la GPU; tras el primer arranque, los 49 shaders compilan a la primera.
+- **Barra de carga limitada por tiempo (`0.25 s`) y `require()` sin overhead:** pasa de ~35 `eglSwapBuffers` con VSync a ~4–6 swaps totales durante el arranque.
+- **Fast-path de montaje directo (`exe_mounter.try_fast_mount`):** monta la ruta guardada en <1 ms sin escanear 15+ ubicaciones alternativas.
+- **Desempaquetado directo a carpeta (`game_unpacked/`):** al importar o re-importar `intravenous.exe`, extrae los archivos directamente a una carpeta real (eliminando el parseo del índice ZIP de 525 MB en cada arranque y aprovechando la caché de páginas del kernel Android; compatible también con instalaciones previas `intravenous_payload.zip`).
+
 ### `v1.0.0` (Release oficial — verificado en dispositivo real)
 - Todas las funcionalidades verificadas en consola/dispositivo real: arranque directo con barra de carga, 49/49 shaders GLES3, pantalla completa nativa, Aim Assist (`Suave` y `Auto-Apuntado` con hook en `handleJoyCamera` + `quadtree`/`runGenericRaycast` LOS), vibración háptica Android, soporte e instalador de Mods Locales (`.zip`), exportar/importar partidas (`.zip`), controles táctiles con auto-ocultación, App Shortcut, suspensión/cierre limpio y botón *Salir*.
 - Publicación de Release oficial `v1.0.0` firmada con el keystore persistente `mod`, workflow de GitHub Actions y limpieza de ramas temporales `test-builds/*`.
