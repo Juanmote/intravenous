@@ -1,4 +1,4 @@
--- Intravenous Android Launcher (v0.2.0 — Standalone Engine + Launcher, zero copyrighted assets)
+-- Intravenous Android Launcher (v1.0.0 — Standalone Engine + Launcher, zero copyrighted assets)
 -- Features:
 --   * Native Android file picker (SAF) + MicroSD external storage + uncompressed STORED ZIP fast-load
 --   * Instant direct launch straight into Intravenous (0s splash); access options via Android App Shortcut

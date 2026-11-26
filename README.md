@@ -1,32 +1,76 @@
-# Intravenous — Android Port (Engine + Launcher)
+# Intravenous — Android Port (`v1.0.0`)
 
-Port no oficial de **Intravenous** (Steam) para Android utilizando el enfoque **motor + launcher**.
+Port no oficial de **Intravenous** (Steam) para Android con arquitectura **motor + launcher independiente** (`com.juanmote.intravenous`).
 
-> **Aviso legal:** Este repositorio y los APKs generados **no contienen ningún archivo con copyright** de Intravenous (ni código del juego, ni gráficos, ni audio, ni mapas). El usuario debe aportar su propia copia legal de `intravenous.exe` (Steam).
+> **Aviso legal:** Este repositorio y los APKs publicados **no contienen ningún archivo con copyright** de Intravenous (ni código del juego, ni gráficos, ni audio, ni mapas). El usuario debe aportar su propia copia legal de `intravenous.exe` de Steam.
 
-## Requisitos verificados del juego (Steam)
-- **Motor:** LÖVE 11.4
-- **LuaJIT:** `LuaJIT 2.1.ROLLING` (cabecera de bytecode `1B 4C 4A 02 08` — LuaJIT 2.1, GC64/FR2, little-endian, compatible con `arm64-v8a`)
-- **Empaquetado:** `intravenous.exe` es un ejecutable fusionado con un archivo ZIP a partir del offset `70656`.
+---
+
+## Características principales (`v1.0.0`)
+
+- **Arranque directo + barra de carga en vivo:** inicia directamente el juego con una barra de progreso real de carga de módulos y compilación de los 49 shaders (`0% → 100%`).
+- **Importación rápida y soporte MicroSD (Android SAF):** selecciona tu `intravenous.exe` (o `.zip`) con el selector nativo de Android; se reempaqueta en modo `STORED` (sin compresión) para carga instantánea y prioriza almacenamiento en MicroSD si está disponible.
+- **Compatibilidad gráfica completa (OpenGL ES 3.0):** parcheo dinámico de los **49/49 shaders** del juego, fallback automático de formatos de canvas (`rg11b10f → rgba16f → rgba8 → normal`) y pantalla completa nativa sin bordes en relaciones **16:9, 4:3 y 1:1**.
+- **Asistente de apuntado / Auto-Apuntado nativo:**
+  - Integrado directamente dentro del menú del juego en **`Opciones → Mando → Asistente de apuntado`** (también conmutable en partida con **`L3 + R3`** o el botón táctil `AA`).
+  - Tres modos: **`Desactivado`**, **`Suave`** (magnetismo progresivo) y **`Auto-Apuntado`** (fijado automático 360° sobre enemigos visibles).
+  - Usa el raycast nativo del juego (`runGenericRaycast`) para verificar línea de visión real: **nunca apunta ni dispara a través de paredes**.
+  - Funciona en todos los modos de mando (Cursor, Aim Snap y Twin-Stick) y controles táctiles.
+- **Vibración háptica real en Android:** enruta la vibración del juego al motor háptico del dispositivo/consola mediante `VibrationEffect` con control de intensidad, respetando la opción *Vibración* del menú del juego.
+- **Soporte para Mods Locales:** instala mods en formato `.zip` con un toque desde *Opciones del Launcher* (`Import Local Mod (.zip)`) y actívalos en el menú nativo de Mods del juego.
+- **Exportar e Importar partidas (`.zip`):** copia de seguridad y restauración completa de tus partidas guardadas mediante Android SAF desde *Opciones del Launcher*.
+- **Controles táctiles virtuales translúcidos:** cruceta de 8 direcciones, stick derecho y botones tácticos que se **ocultan automáticamente** al detectar un mando físico.
+- **Android App Shortcut:** mantén pulsado el icono de la app en el launcher de Android y selecciona ***"Opciones del Launcher"*** para entrar directamente al menú de configuración (cambiar `.exe`, exportar/importar partidas, instalar mods, HUD de depuración, etc.).
+- **Suspensión y cierre limpios:** pausa real de OpenAL (`alcDevicePauseSOFT`/`ResumeSOFT`) al suspender/minimizar y cierre limpio del proceso al pulsar *Salir*.
+
+---
+
+## Instalación y primeros pasos
+
+1. Descarga el APK `intravenous-android-v1.0.0.apk` desde la sección [**Releases**](https://github.com/Juanmote/intravenous/releases).
+2. Copia el archivo `intravenous.exe` de tu instalación legal de Steam al almacenamiento interno o MicroSD de tu dispositivo Android.
+3. Abre **Intravenous**, pulsa **`SELECT intravenous.exe / .zip`** y selecciona tu archivo.
+4. Una vez optimizado, el juego arrancará automáticamente. En futuros inicios entrará directo al juego (puedes volver al menú en cualquier momento manteniendo pulsado el icono de la app → *Opciones del Launcher*).
+
+---
 
 ## Dispositivos objetivo
-- Consolas Android con mando físico (Odin 3, Retroid Pocket Classic, 476H, RG Rotate — pantallas de 16:9 a 4:3 y 1:1).
-- Teléfonos Android (controles táctiles virtuales que se ocultan automáticamente al detectar un mando físico).
+
+- Consolas Android con mando físico (Odin 3, Retroid Pocket, Anbernic, etc. — pantallas 16:9, 4:3 y 1:1).
+- Teléfonos y tablets Android (con controles táctiles integrados o mando Bluetooth/USB).
+
+---
+
+## Requisitos técnicos verificados
+
+- **Motor:** LÖVE 11.4 (`love-android` tag `11.4`)
+- **LuaJIT:** `LuaJIT 2.1.ROLLING` (GC64/FR2, bytecode `1B 4C 4A 02 08`, compilado para `arm64-v8a`, `armeabi-v7a` y `x86_64`)
+- **Empaquetado Steam:** ejecutable fusionado con ZIP desde offset `70656`.
+
+---
 
 ## Estructura del repositorio
+
 - `love-android/` — Submódulo de [love2d/love-android](https://github.com/love2d/love-android) fijado en el tag `11.4`.
-- `scripts/build_luajit.sh` — Compila LuaJIT rama `v2.1` en modo estático (`arm64-v8a` API 21, `armeabi-v7a` API 16, `x86_64` API 21) e instala `libluajit.a` y las cabeceras en `love-android`.
-- `scripts/build_apk.sh` — Compila el APK (`normal` o `embed`, `debug` o `release`) usando JDK 17 y Android SDK 31 / NDK 21.3.6528147.
-- `launcher/` — Launcher LÖVE sin assets propietarios:
-  - Selector y montador de `intravenous.exe` (con detección automática del offset ZIP).
-  - Modo diagnóstico de bytecode LuaJIT 2.1 (verifica cabecera `1B 4C 4A 02 08` y prueba `loadstring` sobre el bytecode del juego).
-  - Stub de Steam (`steam_api64` vía FFI y módulos `game/steam`).
-  - Controles táctiles con autodetección de mando físico.
+- `launcher/` — Código Lua del launcher y capas de compatibilidad (`main.lua`, `conf.lua` y `modules/`):
+  - `exe_mounter.lua` — Detección de almacenamiento (MicroSD) y montaje directo en raíz.
+  - `aim_assist.lua` — Asistente de apuntado / Auto-Apuntado con hook en `handleJoyCamera` + raycast LOS + opción nativa en menú.
+  - `android_compat.lua` — Fullscreen nativo, fallbacks de canvas, vibración háptica Android, soporte de Mods Locales y shims FFI/`love.thread`.
+  - `shader_compat.lua` — Parcheo dinámico de shaders GLSL para OpenGL ES 3.0.
+  - `steam_stub.lua` — Stub Win32/Steam FFI.
+  - `touch_controls.lua` — Controles táctiles translúcidos con autodetección de mando físico.
+  - `bytecode_diag.lua` — Diagnóstico de entorno y bytecode LuaJIT.
+- `patches/` — Parches reproducibles para `love-android`, `love` core (SAF, OpenAL pause/resume, vibración háptica, Mods/Saves ZIP), Adaptive Icons y App Shortcuts.
+- `scripts/` — `build_luajit.sh` y `build_apk.sh` para compilación 100 % reproducible.
+- `.github/workflows/build-apk.yml` — Workflow de GitHub Actions para compilar y firmar Releases automáticamente.
+
+---
 
 ## Compilación local
+
 ```bash
 git submodule update --init --recursive
 ./scripts/build_luajit.sh
-./scripts/build_apk.sh normal debug   # APK base (assembleNormalNoRecordDebug)
-./scripts/build_apk.sh embed debug    # APK con launcher integrado (assembleEmbedNoRecordDebug)
+./scripts/build_apk.sh embed release   # APK Release (assembleEmbedNoRecordRelease)
+./scripts/build_apk.sh embed debug     # APK Debug   (assembleEmbedNoRecordDebug)
 ```
