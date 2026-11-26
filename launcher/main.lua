@@ -241,7 +241,7 @@ local function do_experimental_launch()
                 love.graphics.setColor(0, 0, 0, 170)
                 love.graphics.rectangle("fill", 6, 6, 360, 24)
                 love.graphics.setColor(80, 255, 160, 255)
-                love.graphics.print(string.format("IV v0.0.3 F:%d T:%.1f %dx%d intro:%s",
+                love.graphics.print(string.format("IV v0.0.4 F:%d T:%.1f %dx%d intro:%s",
                     dbg_frames, tonumber(curTime) or 0,
                     love.graphics.getWidth(), love.graphics.getHeight(),
                     tostring(game and game.INTRO_STATE_ACTIVE)), 10, 10)
@@ -388,7 +388,7 @@ function love.draw()
 
     -- Header
     love.graphics.setColor(0.25, 0.90, 0.65)
-    love.graphics.print("INTRAVENOUS — ANDROID LAUNCHER (v0.0.3)", pad, y)
+    love.graphics.print("INTRAVENOUS — ANDROID LAUNCHER (v0.0.4)", pad, y)
     y = y + 22
 
     local rt = state.runtime

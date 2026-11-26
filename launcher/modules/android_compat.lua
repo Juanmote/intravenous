@@ -124,17 +124,69 @@ function M.install()
         end
     end
 
-    -- 6. Inject Android shims (Win32 ffi.C + filesystem helpers) into every love.thread worker
+    -- 6. Ensure LÖVE ImageData_Pixel_* FFI structs exist (LÖVE 11.4 Android skips wrap_ImageData FFI cdef)
+    local IMAGEDATA_PIXEL_CDEFS = [[
+typedef uint16_t float16;
+struct ImageData_Pixel_R8 { uint8_t r; };
+struct ImageData_Pixel_RG8 { uint8_t r, g; };
+struct ImageData_Pixel_RGBA8 { uint8_t r, g, b, a; };
+struct ImageData_Pixel_R16 { uint16_t r; };
+struct ImageData_Pixel_RG16 { uint16_t r, g; };
+struct ImageData_Pixel_RGBA16 { uint16_t r, g, b, a; };
+struct ImageData_Pixel_R16F { float16 r; };
+struct ImageData_Pixel_RG16F { float16 r, g; };
+struct ImageData_Pixel_RGBA16F { float16 r, g, b, a; };
+struct ImageData_Pixel_R32F { float r; };
+struct ImageData_Pixel_RG32F { float r, g; };
+struct ImageData_Pixel_RGBA32F { float r, g, b, a; };
+struct ImageData_Pixel_RGBA4 { uint16_t rgba; };
+struct ImageData_Pixel_RGB5A1 { uint16_t rgba; };
+struct ImageData_Pixel_RGB565 { uint16_t rgb; };
+struct ImageData_Pixel_RGB10A2 { uint32_t rgba; };
+struct ImageData_Pixel_RG11B10F { uint32_t rgb; };
+]]
+    do
+        local ok_ffi, ffi = pcall(require, "ffi")
+        if ok_ffi and ffi and not pcall(ffi.typeof, "struct ImageData_Pixel_R8 *") then
+            pcall(ffi.cdef, IMAGEDATA_PIXEL_CDEFS)
+        end
+    end
+
+    -- 7. Inject Android shims (Win32 ffi.C, ImageData_Pixel_* cdefs, filesystem helpers) into every love.thread worker
     if love.thread and love.thread.newThread then
         local orig_newThread = love.thread.newThread
         local THREAD_BOOTSTRAP = [[
 do
     local ok_ffi, ffi = pcall(require, "ffi")
-    if ok_ffi and ffi and ffi.C then
-        local orig_C = ffi.C
-        ffi.C = setmetatable({
-            GetUserDefaultUILanguage = function() return 0x040A end,
-        }, { __index = function(_, k) return orig_C[k] end })
+    if ok_ffi and ffi then
+        if ffi.C then
+            local orig_C = ffi.C
+            ffi.C = setmetatable({
+                GetUserDefaultUILanguage = function() return 0x040A end,
+            }, { __index = function(_, k) return orig_C[k] end })
+        end
+        if not pcall(ffi.typeof, "struct ImageData_Pixel_R8 *") then
+            pcall(ffi.cdef, [=[
+typedef uint16_t float16;
+struct ImageData_Pixel_R8 { uint8_t r; };
+struct ImageData_Pixel_RG8 { uint8_t r, g; };
+struct ImageData_Pixel_RGBA8 { uint8_t r, g, b, a; };
+struct ImageData_Pixel_R16 { uint16_t r; };
+struct ImageData_Pixel_RG16 { uint16_t r, g; };
+struct ImageData_Pixel_RGBA16 { uint16_t r, g, b, a; };
+struct ImageData_Pixel_R16F { float16 r; };
+struct ImageData_Pixel_RG16F { float16 r, g; };
+struct ImageData_Pixel_RGBA16F { float16 r, g, b, a; };
+struct ImageData_Pixel_R32F { float r; };
+struct ImageData_Pixel_RG32F { float r, g; };
+struct ImageData_Pixel_RGBA32F { float r, g, b, a; };
+struct ImageData_Pixel_RGBA4 { uint16_t rgba; };
+struct ImageData_Pixel_RGB5A1 { uint16_t rgba; };
+struct ImageData_Pixel_RGB565 { uint16_t rgb; };
+struct ImageData_Pixel_RGB10A2 { uint32_t rgba; };
+struct ImageData_Pixel_RG11B10F { uint32_t rgb; };
+]=])
+        end
     end
     pcall(require, "love.filesystem")
     if love and love.filesystem then
