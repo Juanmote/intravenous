@@ -1,7 +1,10 @@
 # Estado del Proyecto — Intravenous (Steam) para Android
 
-> **Versión actual:** `v0.4.0` (rama `main`, `versionCode 4`)  
-> **Arquitectura:** Motor + Launcher independiente (`com.juanmote.intravenous`). Cero archivos con copyright del juego en el repositorio ni en el APK; el usuario aporta su propio `intravenous.exe` de Steam.
+> **Versión actual:** `v0.4.0` (rama `main`, commit `e69fbc3`, `versionCode 4`)  
+> **APK de pruebas:** rama `test-builds/v0.4.0-test` → `intravenous-android-v0.4.0-debug.apk` (21 MB)  
+> **Carpeta de Google Drive del juego (solo lectura/inspección temporal en `/tmp`, nunca en el repo):** `1Rb6eSdH5F5utHn_s59IdkhVtCvgTSBst`  
+> **Arquitectura:** Motor + Launcher independiente (`com.juanmote.intravenous`). Cero archivos con copyright del juego en el repositorio ni en el APK; el usuario aporta su propio `intravenous.exe` de Steam.  
+> **Regla de trabajo del usuario:** Cuando un chat empiece a ir muy cargado de contexto, avisar al usuario proactivamente, actualizar este `PROJECT_STATUS.md` con el resumen y proponer pasar a un chat nuevo para ahorrar tokens.
 
 ---
 
