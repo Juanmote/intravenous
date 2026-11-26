@@ -184,6 +184,15 @@ local function do_experimental_launch()
         end
         main_chunk()
         local last_err_banner = nil
+        -- Also surface silent coroutine errors in the on-screen red banner
+        local prev_co_resume = coroutine.resume
+        coroutine.resume = function(co, ...)
+            local res = { prev_co_resume(co, ...) }
+            if res[1] == false then
+                last_err_banner = "COROUTINE ERR: " .. tostring(res[2])
+            end
+            return unpack(res)
+        end
         local game_threaderror = love.threaderror
         love.threaderror = function(thread, errstr)
             last_err_banner = "THREAD ERR: " .. tostring(errstr)
@@ -200,10 +209,23 @@ local function do_experimental_launch()
         local game_draw = love.draw
         love.update = function(dt)
             dbg_frames = dbg_frames + 1
-            if game_update then game_update(dt) end
+            if game_update then
+                local oku, erru = xpcall(function() game_update(dt) end, function(e) return debug.traceback(tostring(e), 2) end)
+                if not oku and not last_err_banner then
+                    last_err_banner = "UPDATE ERR: " .. tostring(erru)
+                    save_and_copy_error("UPDATE ERROR (copied to clipboard)", erru, req_trace)
+                end
+            end
         end
         love.draw = function()
-            if game_draw then game_draw() end
+            if game_draw then
+                local okd, errd = xpcall(function() game_draw() end, function(e) return debug.traceback(tostring(e), 2) end)
+                if not okd and not last_err_banner then
+                    last_err_banner = "DRAW ERR: " .. tostring(errd)
+                    save_and_copy_error("DRAW ERROR (copied to clipboard)", errd, req_trace)
+                end
+            end
+            -- NOTE: Intravenous monkey-patches love.graphics.setColor to 0..255!
             love.graphics.push("all")
             love.graphics.origin()
             love.graphics.setShader()
@@ -211,15 +233,18 @@ local function do_experimental_launch()
             love.graphics.setScissor()
             love.graphics.setBlendMode("alpha")
             if last_err_banner then
-                love.graphics.setColor(0.8, 0.1, 0.1, 0.90)
-                love.graphics.rectangle("fill", 8, 8, love.graphics.getWidth() - 16, 60)
-                love.graphics.setColor(1, 1, 1, 1)
+                love.graphics.setColor(210, 25, 25, 235)
+                love.graphics.rectangle("fill", 8, 8, love.graphics.getWidth() - 16, 140)
+                love.graphics.setColor(255, 255, 255, 255)
                 love.graphics.printf(last_err_banner, 14, 14, love.graphics.getWidth() - 28, "left")
             else
-                love.graphics.setColor(0, 0, 0, 0.60)
-                love.graphics.rectangle("fill", 6, 6, 220, 22)
-                love.graphics.setColor(0.3, 1, 0.6, 1)
-                love.graphics.print(string.format("IV-AND v0.0.2 F:%d %dx%d", dbg_frames, love.graphics.getWidth(), love.graphics.getHeight()), 10, 10)
+                love.graphics.setColor(0, 0, 0, 170)
+                love.graphics.rectangle("fill", 6, 6, 360, 24)
+                love.graphics.setColor(80, 255, 160, 255)
+                love.graphics.print(string.format("IV v0.0.3 F:%d T:%.1f %dx%d intro:%s",
+                    dbg_frames, tonumber(curTime) or 0,
+                    love.graphics.getWidth(), love.graphics.getHeight(),
+                    tostring(game and game.INTRO_STATE_ACTIVE)), 10, 10)
             end
             love.graphics.pop()
         end
@@ -363,7 +388,7 @@ function love.draw()
 
     -- Header
     love.graphics.setColor(0.25, 0.90, 0.65)
-    love.graphics.print("INTRAVENOUS — ANDROID LAUNCHER (v0.0.2)", pad, y)
+    love.graphics.print("INTRAVENOUS — ANDROID LAUNCHER (v0.0.3)", pad, y)
     y = y + 22
 
     local rt = state.runtime
