@@ -7,6 +7,8 @@
 -- and verifies true Line-of-Sight using Intravenous's native player:runGenericRaycast()
 -- (NEVER locks or shoots through walls).
 
+local i18n = require("modules.i18n")
+
 local M = {
     mode = "off", -- "off", "soft", "lock"
     locked_target = nil,
@@ -151,9 +153,9 @@ function M.get_label()
 end
 
 function M.get_localized_label()
-    if M.mode == "soft" then return "Suave" end
-    if M.mode == "lock" then return "Auto-Apuntado" end
-    return "Desactivado"
+    if M.mode == "soft" then return i18n.t("IV_AIM_ASSIST_SOFT", "Soft") end
+    if M.mode == "lock" then return i18n.t("IV_AIM_ASSIST_LOCK", "Auto-Aim") end
+    return i18n.t("IV_AIM_ASSIST_OFF", "Off")
 end
 
 function M.get_debug_string()
@@ -181,7 +183,7 @@ function M.set_mode(mode, show_toast)
     end
     refresh_menu_buttons()
     if show_toast then
-        M.toast_text = "Aim Assist: " .. M.get_localized_label()
+        M.toast_text = i18n.t("IV_OPTION_AIM_ASSIST", "Aim assist") .. ": " .. M.get_localized_label()
         M.toast_timer = 1.8
     end
     if M.on_change then
@@ -189,18 +191,22 @@ function M.set_mode(mode, show_toast)
     end
 end
 
-function M.cycle_mode(show_toast)
-    if M.mode == "off" then
-        M.set_mode("soft", show_toast)
-    elseif M.mode == "soft" then
-        M.set_mode("lock", show_toast)
-    else
-        M.set_mode("off", show_toast)
+function M.cycle_mode(show_toast, dir)
+    local order = { "off", "soft", "lock" }
+    local idx = 1
+    for i = 1, #order do
+        if order[i] == M.mode then
+            idx = i
+            break
+        end
     end
+    local step = (dir == -1) and -1 or 1
+    local next_idx = ((idx - 1 + step) % #order) + 1
+    M.set_mode(order[next_idx], show_toast)
 end
 
--- Injects a native "Asistente de apuntado" option directly inside Intravenous's
--- Options -> Gamepad menu (right between "Aim snap mode" and "Twin stick mode").
+-- Injects a native localized "Aim assist" option directly inside Intravenous's
+-- Options -> Gamepad menu (right before "Twin stick mode").
 function M.install_menu_hook()
     if M.menu_hook_installed then return end
     local gui = _G.gui
@@ -213,7 +219,7 @@ function M.install_menu_hook()
     btn_cls.hoverText = {
         {
             font = "pixellari18",
-            text = "Asistente de apuntado hacia enemigos visibles en linea de vision (sin atravesar paredes). Modos: Desactivado / Suave / Auto-Apuntado. Tambien conmutable con L3+R3.",
+            text = i18n.t("IV_AIM_ASSIST_DESC"),
             textColor = _G.game and _G.game.UI_COLORS and _G.game.UI_COLORS.GENERIC_TEXT_COLOR or nil,
             wrapWidth = 300,
         }
@@ -232,7 +238,16 @@ function M.install_menu_hook()
     end
 
     function btn_cls:onClick()
-        M.cycle_mode(false)
+        M.cycle_mode(false, 1)
+        self:updateText()
+    end
+
+    function btn_cls:onJoyClick(key, joyKey)
+        if joyKey == "dpleft" then
+            M.cycle_mode(false, -1)
+        else
+            M.cycle_mode(false, 1)
+        end
         self:updateText()
     end
 
@@ -262,7 +277,7 @@ function M.install_menu_hook()
                         local aa_btn = orig_create("IvAimAssistButton")
                         if not aa_btn then return end
                         aa_btn:setSize(mm.optionWidth or 220, 25)
-                        local aa_label = mm:createLabel("Asistente de apuntado", nil, mm.controlWidth, mm.controlHeight)
+                        local aa_label = mm:createLabel(i18n.t("IV_OPTION_AIM_ASSIST", "Aim assist"), nil, mm.controlWidth, mm.controlHeight)
                         aa_btn:setParent(aa_label)
                         aa_label:positionElement(aa_btn)
                         orig_addItem(panel, aa_label)

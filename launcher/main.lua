@@ -13,6 +13,9 @@ local shader_compat  = require("modules.shader_compat")
 local android_compat = require("modules.android_compat")
 local touch_controls = require("modules.touch_controls")
 local aim_assist     = require("modules.aim_assist")
+local i18n           = require("modules.i18n")
+local post_fx        = require("modules.post_fx")
+local game_extras    = require("modules.game_extras")
 
 local SETTINGS_FILE = "launcher_settings.txt"
 
@@ -42,11 +45,25 @@ local function save_settings()
         "debug_hud=" .. tostring(state.debug_hud),
         "auto_launch=" .. tostring(state.auto_launch),
         "storage_idx=" .. tostring(state.storage_idx),
+        "video_filter=" .. tostring(post_fx.filter),
+        "video_color=" .. tostring(post_fx.color),
+        "cheat_invulnerable=" .. tostring(game_extras.cheats.invulnerable),
+        "cheat_infinite_ammo=" .. tostring(game_extras.cheats.infinite_ammo),
+        "cheat_unlock_weapons=" .. tostring(game_extras.cheats.unlock_weapons),
+        "cheat_unlock_levels=" .. tostring(game_extras.cheats.unlock_levels),
     }
     pcall(love.filesystem.write, SETTINGS_FILE, table.concat(lines, "\n") .. "\n")
 end
 
 aim_assist.on_change = function()
+    save_settings()
+end
+
+post_fx.on_change = function()
+    save_settings()
+end
+
+game_extras.on_change = function()
     save_settings()
 end
 
@@ -71,6 +88,18 @@ local function load_settings()
             state.auto_launch = (v ~= "false")
         elseif k == "storage_idx" then
             state.storage_idx = math.max(1, tonumber(v) or 1)
+        elseif k == "video_filter" then
+            post_fx.set_filter(v)
+        elseif k == "video_color" then
+            post_fx.set_color(v)
+        elseif k == "cheat_invulnerable" then
+            game_extras.set_cheat("invulnerable", v == "true", true)
+        elseif k == "cheat_infinite_ammo" then
+            game_extras.set_cheat("infinite_ammo", v == "true", true)
+        elseif k == "cheat_unlock_weapons" then
+            game_extras.set_cheat("unlock_weapons", v == "true", true)
+        elseif k == "cheat_unlock_levels" then
+            game_extras.set_cheat("unlock_levels", v == "true", true)
         end
     end
 end
@@ -347,8 +376,17 @@ local function do_launch_game()
             love.graphics.newShader = orig_newShader
         end
 
-        -- Inject native "Asistente de apuntado" option into Intravenous's Options -> Gamepad menu
+        -- Inject multi-language strings (8 languages) into Intravenous's translation table
+        pcall(i18n.install_into_game)
+
+        -- Inject native localized "Aim assist" option into Options -> Gamepad
         pcall(aim_assist.install_menu_hook)
+
+        -- Inject native localized Filter & Colors options into Options -> General (below Brightness)
+        pcall(post_fx.install)
+
+        -- Inject "- Ported by Juanmote -" into Credits & native "Cheats" menu below Options
+        pcall(game_extras.install)
 
         -- Enforce native edge-to-edge fullscreen resolution across 16:9, 4:3, and 1:1
         android_compat.enforceFullscreenResolution()
@@ -512,11 +550,17 @@ local function do_launch_game()
                 end
             end
             pcall(aim_assist.post_update, dt)
+            pcall(game_extras.post_update, dt)
         end
 
         love.draw = function()
             if game_draw then
+                local okc, captured = pcall(post_fx.begin_capture)
+                local did_capture = (okc and captured == true)
                 local okd, errd = xpcall(function() game_draw() end, function(e) return debug.traceback(tostring(e), 2) end)
+                if did_capture then
+                    pcall(post_fx.end_capture_and_present, orig_setColor_01)
+                end
                 if not okd and not last_err_banner then
                     last_err_banner = "DRAW ERR: " .. tostring(errd)
                     save_and_copy_error("DRAW ERROR (copied to clipboard)", errd, req_trace)
