@@ -69,8 +69,37 @@ fi
 GRADLE_TASK="assemble${TASK_FLAVOR}${TASK_TYPE}"
 echo "=== Running Gradle task: ${GRADLE_TASK} ==="
 
+MAVEN_MIRROR_INIT="$(mktemp /tmp/iv-gradle-mirror-XXXXXX.gradle)"
+trap 'rm -f "${MAVEN_MIRROR_INIT}"' EXIT
+cat > "${MAVEN_MIRROR_INIT}" << 'EOF'
+allprojects {
+    buildscript {
+        repositories {
+            all { ArtifactRepository repo ->
+                if (repo instanceof MavenArtifactRepository) {
+                    def url = repo.url.toString()
+                    if (url.startsWith('https://repo.maven.apache.org/maven2') || url.startsWith('https://repo1.maven.org/maven2')) {
+                        repo.url = 'https://maven-central.storage-download.googleapis.com/maven2'
+                    }
+                }
+            }
+        }
+    }
+    repositories {
+        all { ArtifactRepository repo ->
+            if (repo instanceof MavenArtifactRepository) {
+                def url = repo.url.toString()
+                if (url.startsWith('https://repo.maven.apache.org/maven2') || url.startsWith('https://repo1.maven.org/maven2')) {
+                    repo.url = 'https://maven-central.storage-download.googleapis.com/maven2'
+                }
+            }
+        }
+    }
+}
+EOF
+
 cd "${LOVE_ANDROID_DIR}"
-./gradlew "${GRADLE_TASK}"
+./gradlew -I "${MAVEN_MIRROR_INIT}" "${GRADLE_TASK}"
 
 APK_DIR="${LOVE_ANDROID_DIR}/app/build/outputs/apk/${FLAVOR}NoRecord/${BUILD_TYPE}"
 echo "=== Build complete ==="
