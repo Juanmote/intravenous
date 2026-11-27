@@ -344,18 +344,46 @@ local function open_cheats_menu()
 
     local interact_items = {}
     local cur_y = _S(header_h)
+    local base_depth = (type(frame.getDepth) == "function" and frame:getDepth()) or frame.depth or 0
 
-    for _, def in ipairs(CHEAT_DEFS) do
-        local label = mm:createLabel(i18n.t(def.label_key, def.label_fb), frame, row_w, row_h)
+    for row_idx, def in ipairs(CHEAT_DEFS) do
+        local label_text = i18n.t(def.label_key, def.label_fb)
+        local label = mm:createLabel(label_text, frame, row_w, row_h)
         label:setPos(_S(pad), cur_y)
+        if type(label.setDepth) == "function" then
+            label:setDepth(base_depth + row_idx * 2)
+        end
         if type(label.setElementOffset) == "function" then
             label:setElementOffset(36)
+        end
+
+        -- ControlElement:draw() relies on caller color state; when siblings (Button/Checkbox)
+        -- change love.graphics color or modulation, textObject can render black/invisible.
+        -- Always reset color & modulation before drawing the label text.
+        local orig_label_draw = label.draw
+        label.draw = function(self, w, h)
+            local r, g, b, a = love.graphics.getColor()
+            if love.graphics.setColorModulation then
+                pcall(love.graphics.setColorModulation, 1, 1, 1, 1)
+            end
+            love.graphics.setColor(255, 255, 255, 255)
+            if self.textObject and orig_label_draw then
+                orig_label_draw(self, w, h)
+            elseif self.fontObject and self.text then
+                love.graphics.setFont(self.fontObject)
+                love.graphics.setColor(229, 233, 221, 255)
+                love.graphics.print(self.text, self.textX or _S(32), self.textY or _S(6))
+            end
+            love.graphics.setColor(r, g, b, a)
         end
 
         local cb = gui.create(def.class_name)
         cb:setSize(24, 24)
         cb:setText("")
         cb:setParent(label)
+        if type(cb.setDepth) == "function" then
+            cb:setDepth(base_depth + row_idx * 2 + 1)
+        end
         if type(label.positionElement) == "function" then
             label:positionElement(cb)
         end
@@ -384,6 +412,9 @@ local function open_cheats_menu()
     local close_text = (_G._T and _G._T("CLOSE", "Close")) or "Close"
     close_btn:setText(close_text)
     close_btn:setPos(math.floor((_S(frame_w) - (close_btn.w or _S(160))) * 0.5), cur_y + _S(4))
+    if type(close_btn.setDepth) == "function" then
+        close_btn:setDepth(base_depth + (#CHEAT_DEFS + 1) * 2)
+    end
     close_btn.onClick = function()
         if frame and type(frame.kill) == "function" then
             pcall(frame.kill, frame)

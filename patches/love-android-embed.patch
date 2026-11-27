@@ -7,8 +7,8 @@ index 72bcd7a4..06714cc7 100644
          embed {
              dimension 'mode'
 +            applicationId 'com.juanmote.intravenous'
-+            versionCode 8
-+            versionName '1.1.0'
++            versionCode 9
++            versionName '1.1.1'
          }
          record {
              dimension 'recording'

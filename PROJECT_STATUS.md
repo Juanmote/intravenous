@@ -1,6 +1,6 @@
 # Estado del Proyecto — Intravenous (Steam) para Android
 
-> **Versión actual:** `v1.1.0` (rama `main`, `versionCode 8`, **Release en GitHub**)  
+> **Versión actual:** `v1.1.1` (rama `main`, `versionCode 9`, **Release en GitHub**)  
 > **Firma persistente:** Keystore `mod` configurado en GitHub Secrets (`MOD_KEYSTORE_PASSWORD` y `MOD_KEYSTORE_B64`) y en la regla global `android-apk-signing`.  
 > **Carpeta de Google Drive del juego (solo lectura/inspección temporal en `/tmp`, nunca en el repo):** `1Rb6eSdH5F5utHn_s59IdkhVtCvgTSBst`  
 > **Arquitectura:** Motor + Launcher independiente (`com.juanmote.intravenous`). Cero archivos con copyright del juego en el repositorio ni en el APK; el usuario aporta su propio `intravenous.exe` de Steam.  
@@ -34,6 +34,9 @@
 ---
 
 ## 2. Historial de versiones
+
+### `v1.1.1` (Corrección visual en menú de Trucos)
+- Corregido el fallo por el cual los nombres de las opciones en el menú de **Trucos** desaparecían al mover el foco hacia *Cerrar*: `ControlElement:draw()` no reiniciaba `love.graphics.setColor` / `setColorModulation` tras el dibujado de `Button`/`Checkbox` hermanos. Ahora cada fila restablece el color y tiene `depth` determinista.
 
 ### `v1.1.0` (Créditos, Trucos, Filtros/Colores de Master of Darkness y traducción a los 8 idiomas)
 - **Créditos:** añadido `- Ported by Juanmote -` a `game.CREDITS` (visible tanto en el popup de Créditos como en los créditos finales).
